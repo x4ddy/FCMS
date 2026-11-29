@@ -259,7 +259,7 @@ The Gateway exposes `GET /health` for infrastructure checks.
 
 In **Household → Members**, the admin can choose **Add Child** and share the six-character, case-sensitive alphanumeric code privately. The child selects **Login / Register → Use a child code**, enters the code, and chooses a display name. The code expires after 24 hours. The first browser to redeem it joins the household. A retry from that browser can recover the initial session. After logout, the admin can choose **Get sign-in code** beside the child's name to sign them back into the same account. Children can add age-appropriate products to shared carts they can access. Only the household admin can remove a child from the household. Adult products, checkout, address creation and household creation are restricted.
 
-Email registration accepts `email`, `password`, `display_name`, and `date_of_birth` in `YYYY-MM-DD` format. Sign-in accepts `email` and `password`. Checkout placement takes a `quote_id` and an `Idempotency-Key` header. Send the same quote and key to recover a successful submission. To fetch another page of Order History, pass the returned `next_cursor` as `before`.
+Email registration accepts `email`, `password`, and `display_name`. Sign-in accepts `email` and `password`. Checkout placement takes a `quote_id` and an `Idempotency-Key` header. Send the same quote and key to recover a successful submission. To fetch another page of Order History, pass the returned `next_cursor` as `before`.
 
 ## Delivery coverage demo
 
@@ -277,7 +277,7 @@ The browser loads a pinned copy of Leaflet 1.9.4 from unpkg. The basemap uses Op
 
 ## Checkout demo
 
-1. Choose **Login / Register** and create an account with your email, a password, and a self-reported date of birth. Returning users sign in with their email and password.
+1. Choose **Login / Register** and create an adult account with your name, email, and password. Returning users sign in with their email and password. Children join using a code from their household admin.
 2. Create or join a household and save a pinned delivery address. Open the cart and choose **Set delivery location** with an eligible adult account. FamilyCart resolves the delivery store and checks each product against its stock across all household contributions. Add products, select the items to order, and choose **Checkout**.
 3. Choose one address served by the cart's store, then select **Review order**. To use a different store, return to the cart and change its delivery location. Check the delivery details and total before selecting **Place order**. The review is valid for ten minutes. Orders use mock payment and zero delivery fees.
 4. Open **Order history** from the account menu to see the orders you placed, newest first. Select any order to reopen its confirmation and delivery details. Order history and confirmations are private to the purchaser.
@@ -288,7 +288,7 @@ Set `FAMILYCART_DEMO_CHECKOUT=1` in the local `.env` to show **Simulate a paymen
 
 ## Authentication behavior
 
-- Auth derives checkout eligibility from the saved date of birth. Checkout requires an account aged 18 or older.
+- Email signup is for adults 18 and older. Child codes create accounts with child permissions. Checkout requires an eligible adult account and, for household members who joined by invitation, the household admin's approval.
 - Access tokens expire after 10 minutes.
 - Rotating refresh tokens expire after 30 days, with a 90-day absolute family lifetime.
 - Refresh tokens are opaque and stored in an HttpOnly cookie.

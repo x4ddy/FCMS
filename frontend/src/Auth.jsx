@@ -2,21 +2,6 @@ import React, { useRef, useState } from 'react'
 import { registerWithEmail, signInWithChildCode, signInWithEmail } from './api.js'
 import { Icon, Overlay } from './ui.jsx'
 
-function BirthDateInput({ disabled }) {
-  return <label>Date of birth<input name="date_of_birth" type="date" autoComplete="bday" required
-    max={new Date().toISOString().slice(0, 10)} disabled={disabled} /></label>
-}
-
-export function DateOfBirthForm({ busy, onSubmit }) {
-  return <form className="birth-date-form" onSubmit={(event) => {
-    event.preventDefault()
-    onSubmit(new FormData(event.currentTarget).get('date_of_birth'))
-  }}>
-    <BirthDateInput disabled={busy} />
-    <button disabled={busy}>Save and continue</button>
-  </form>
-}
-
 export function AuthModal({ busy, onClose, onAuthenticated }) {
   const [mode, setMode] = useState('login')
   const [error, setError] = useState('')
@@ -69,31 +54,29 @@ export function AuthModal({ busy, onClose, onAuthenticated }) {
       <button className="icon-button overlay-close" aria-label="Close sign-in" onClick={leave} disabled={disabled}><Icon name="close" /></button>
       <div className="auth-logo" aria-hidden="true"><Icon name="cart" size={30} /></div>
       <h1>{heading}</h1>
-      {childMode ? <form className="birth-date-form" onSubmit={submitChild}>
+      {registering && <p className="muted">Adults 18 and older can sign up with email. Children can use a household code.</p>}
+      {childMode ? <form className="auth-form" onSubmit={submitChild}>
         <label>Child code<input required autoFocus autoComplete="one-time-code" autoCapitalize="none" spellCheck={false}
           minLength={6} maxLength={100} disabled={disabled} value={code} placeholder="6-character code"
           onChange={(event) => { setCode(event.target.value); setNeedsName(false); setError('') }} /></label>
         {needsName && <label>Your name<input required autoFocus autoComplete="nickname" maxLength={100} value={name}
           onChange={(event) => setName(event.target.value)} disabled={disabled} /></label>}
         <button disabled={disabled || code.trim().length < 6 || (needsName && !name.trim())}>{needsName ? 'Join household' : 'Continue'}</button>
-      </form> : <form key={mode} className="birth-date-form" onSubmit={submitEmail}>
+      </form> : <form key={mode} className="auth-form" onSubmit={submitEmail}>
         {registering && <label>Your name<input name="display_name" autoComplete="name" required maxLength={100} disabled={disabled} /></label>}
         <label>Email<input name="email" type="email" autoComplete="username" required maxLength={254}
           autoCapitalize="none" spellCheck={false} disabled={disabled} /></label>
         <label>Password<input name="password" type="password" autoComplete={registering ? 'new-password' : 'current-password'}
           required minLength={registering ? 15 : undefined} maxLength={128} disabled={disabled}
           aria-describedby={registering ? 'signup-password-hint' : undefined} /></label>
-        {registering && <>
-          <small id="signup-password-hint" className="muted">Use at least 15 characters.</small>
-          <BirthDateInput disabled={disabled} />
-        </>}
-        <button disabled={disabled}>{registering ? 'Create account' : 'Sign in'}</button>
+        {registering && <small id="signup-password-hint" className="muted">Use at least 15 characters.</small>}
+        <button disabled={disabled}>{registering ? 'Create adult account' : 'Sign in'}</button>
       </form>}
       {error && <p className="notice error" role="alert">{error}</p>}
-      {mode === 'login' ? <>
-        <button type="button" className="text-button" disabled={disabled} onClick={() => changeMode('register')}>Create an account</button>
-        <button type="button" className="secondary" disabled={disabled} onClick={() => changeMode('child')}>Use a child code</button>
-      </> : <button type="button" className="text-button" disabled={disabled} onClick={() => changeMode('login')}>Back to sign-in</button>}
+      {mode === 'login' ? <button type="button" className="text-button" disabled={disabled}
+        onClick={() => changeMode('register')}>Create an account</button>
+        : <button type="button" className="text-button" disabled={disabled} onClick={() => changeMode('login')}>Back to sign-in</button>}
+      {!childMode && <button type="button" className="secondary" disabled={disabled} onClick={() => changeMode('child')}>Use a child code</button>}
       <small className="muted">By continuing, you agree to our Terms of service and Privacy policy.</small>
     </>}
   </Overlay>

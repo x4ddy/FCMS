@@ -188,7 +188,6 @@ class EmailLoginRequest(BaseModel):
 class EmailRegistrationRequest(EmailLoginRequest):
     password: SecretStr = Field(min_length=15, max_length=128)
     display_name: DisplayName
-    date_of_birth: BirthDate
 
 
 def email_auth_unavailable() -> HTTPException:
@@ -198,11 +197,10 @@ def email_auth_unavailable() -> HTTPException:
 
 @app.post(f"{EMAIL_AUTH}/register", status_code=201, response_model_exclude_none=True)
 def email_registration(body: EmailRegistrationRequest, request: Request, response: Response) -> RefreshResponse:
-    adult = adult_from_birth_date(body.date_of_birth)
     try:
         tokens = register_email(
             request.app.state.auth_db_path, request.app.state.jwt_secret,
-            body.email.casefold(), body.password.get_secret_value(), body.display_name, body.date_of_birth.isoformat(), adult,
+            body.email.casefold(), body.password.get_secret_value(), body.display_name,
             user_agent=request.headers.get("user-agent"),
             ip_address=request.client.host if request.client else None,
         )

@@ -5,7 +5,7 @@ import {
   accountApi, childCodeRequestUnconfirmed, connectCarts, currentAccessToken, householdApi, logoutSession,
   onAccessTokenChanged, refreshAccessToken, restoreSession,
 } from './api.js'
-import { AuthModal, DateOfBirthForm } from './Auth.jsx'
+import { AuthModal } from './Auth.jsx'
 import { CartView } from './CartDrawer.jsx'
 import { newKey, openCartQueue, SETTINGS, withTimeout } from './cartQueue.js'
 import { applyConfirmed, cartActivity, cartDifferences, cartQuantities, cartRows, combined, withOperations, withTaps } from './cartState.js'
@@ -161,7 +161,6 @@ function App() {
   const editRevision = useRef(0)
   const token = session?.access_token
   const userId = session?.user.id
-  const needsAgeSetup = session?.user.age_setup_required
   const householdId = household?.id
   const isPrimary = household?.role === 'primary'  // the admin
   const account = useMemo(() => token ? accountApi(token) : null, [token])
@@ -294,11 +293,6 @@ function App() {
   }
 
   async function hydrateSession(signedIn) {
-    if (signedIn.user.age_setup_required) {
-      currentUser.current = signedIn.user.id
-      setSession(signedIn)
-      return
-    }
     const signedInAccount = accountApi(signedIn.access_token)
     const visibleHouseholds = await signedInAccount.households()
     currentUser.current = signedIn.user.id
@@ -515,7 +509,7 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (!account || needsAgeSetup || !orderId || confirmation?.order_id === orderId) return
+    if (!account || !orderId || confirmation?.order_id === orderId) return
     const controller = new AbortController()
     setOrderError(null)
     account.order(orderId, controller.signal).then((order) => {
@@ -524,7 +518,7 @@ function App() {
       if (!controller.signal.aborted) setOrderError(error.message)
     })
     return () => controller.abort()
-  }, [account, needsAgeSetup, orderId, confirmation?.order_id])
+  }, [account, orderId, confirmation?.order_id])
 
   function openPage(next) {
     if (next === 'orders') {
@@ -918,7 +912,7 @@ function App() {
     retryInventory: refreshInventory,
   }
   const page = showOrderHistory || orderId ? 'orders' : view
-  const ready = session && !needsAgeSetup && !restoringSession
+  const ready = session && !restoringSession
   return <>
     <header className="site-header">
       <div className="header-row shell">
@@ -978,15 +972,6 @@ function App() {
         <div className="shop-intro skeleton" /><div className="product-grid">
           {Array.from({ length: 12 }, (_, index) => <div className="product-card skeleton" key={index} />)}</div></div> :
         !session ? <Landing onOpenAuth={() => setAuthOpen(true)} /> :
-        needsAgeSetup ? <section className="panel onboarding page">
-          <h1>Finish account setup</h1>
-          <p className="muted">Add your date of birth to complete your account.</p>
-          <DateOfBirthForm busy={busy} onSubmit={(birth) => run(async () => {
-            try { await account.saveAge(birth) }
-            catch (issue) { if (issue.status !== 409) throw issue }
-            await hydrateSession(await restoreSession())
-          })} />
-        </section> :
         showOrderHistory ? <OrderHistory key={userId} account={account} onOpen={openOrder} onShop={() => openPage('shop')} /> :
         orderId ? <OrderConfirmation error={orderError} onBack={() => openPage('orders')} onShop={() => openPage('shop')} products={bySku}
           order={confirmation?.order_id === orderId && confirmation.purchaser_id === userId ? confirmation : null} /> :

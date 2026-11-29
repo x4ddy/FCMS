@@ -45,7 +45,7 @@ class ChildAccountTests(unittest.TestCase):
         self.outsider = {"Authorization": "Bearer " + issue_token(Identity("outsider", True), secret)}
         self.parent_login = {"email": "parent@example.com", "password": "a strong test password"}
         registered = self.auth.post(f"{API}/auth/email/register", json={
-            **self.parent_login, "display_name": "Parent", "date_of_birth": "1980-01-01",
+            **self.parent_login, "display_name": "Parent",
         }).raise_for_status().json()
         self.parent_id = registered["user"]["id"]
         self.admin = {"Authorization": "Bearer " + registered["access_token"]}

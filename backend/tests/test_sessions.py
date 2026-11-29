@@ -29,7 +29,7 @@ class SessionLifecycleTests(unittest.TestCase):
     def login(self) -> tuple[dict, str]:
         response = self.auth.post(
             "/api/v1/auth/email/register", json={"email": "primary@example.com", "password": "a strong test password",
-                                                 "display_name": "Primary Customer", "date_of_birth": "2000-01-01"},
+                                                 "display_name": "Primary Customer"},
         )
         self.assertEqual(response.status_code, 201)
         return response.json(), response.cookies[REFRESH_COOKIE]

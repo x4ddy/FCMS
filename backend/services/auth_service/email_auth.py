@@ -41,7 +41,7 @@ def _password_work():
 
 
 def register_email(
-    path: DatabaseTarget, secret: str, email: str, password: str, display_name: str, birth_date: str, adult: bool,
+    path: DatabaseTarget, secret: str, email: str, password: str, display_name: str,
     *, user_agent: str | None = None, ip_address: str | None = None,
 ) -> SessionTokens:
     with _password_work():
@@ -50,13 +50,13 @@ def register_email(
     user_id = str(uuid4())
     with transaction(path) as db:
         created = db.execute(
-            """INSERT INTO users (user_id, email, password_hash, display_name, date_of_birth, is_adult, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (email) DO NOTHING RETURNING user_id""",
-            (user_id, email, encoded, display_name, birth_date, int(adult), now.isoformat(), now.isoformat()),
+            """INSERT INTO users (user_id, email, password_hash, display_name, is_adult, created_at, updated_at)
+               VALUES (?, ?, ?, ?, 1, ?, ?) ON CONFLICT (email) DO NOTHING RETURNING user_id""",
+            (user_id, email, encoded, display_name, now.isoformat(), now.isoformat()),
         ).fetchone()
         if not created:
             raise EmailAlreadyInUse
-        return issue_user_session(db, secret, Identity(user_id, adult), display_name, now=now, email=email,
+        return issue_user_session(db, secret, Identity(user_id, True), display_name, now=now, email=email,
                                   user_agent=user_agent, ip_address=ip_address)
 
 

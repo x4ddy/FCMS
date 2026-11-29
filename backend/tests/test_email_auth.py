@@ -1,7 +1,6 @@
 import os
 import secrets
 import unittest
-from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -19,7 +18,7 @@ AUTH = "/api/v1/auth/email"
 PASSWORD = "a strong test password"
 SIGNUP = {
     "email": "Person@Example.com", "password": PASSWORD,
-    "display_name": "Person", "date_of_birth": "2000-01-01",
+    "display_name": "Person",
 }
 
 
@@ -39,6 +38,7 @@ class EmailAuthTests(unittest.TestCase):
         self.assertEqual(first.status_code, 201, first.text)
         user = first.json()["user"]
         self.assertEqual(user["email"], "person@example.com")
+        self.assertFalse(user["is_child_account"])
         identity = verify_token(first.json()["access_token"], self.secret)
         self.assertEqual(identity.user_id, user["id"])
         self.assertTrue(identity.is_adult)
@@ -52,7 +52,9 @@ class EmailAuthTests(unittest.TestCase):
         self.assertEqual(second.json()["user"], user)
         self.assertNotEqual(first.cookies[REFRESH_COOKIE], second.cookies[REFRESH_COOKIE])
         with transaction(self.db_path) as db:
-            encoded = db.execute("SELECT password_hash FROM users").fetchone()["password_hash"]
+            stored = db.execute("SELECT password_hash, date_of_birth FROM users").fetchone()
+            self.assertIsNone(stored["date_of_birth"])
+            encoded = stored["password_hash"]
             self.assertTrue(encoded.startswith("$argon2id$"))
             self.assertNotIn(PASSWORD, encoded)
 
@@ -77,15 +79,17 @@ class EmailAuthTests(unittest.TestCase):
         }).status_code, 401)
         self.assertEqual(self.client.get("/api/v1/auth/google/config").status_code, 404)
 
-    def test_invalid_form_does_not_echo_password_and_underage_accounts_stay_underage(self) -> None:
+    def test_invalid_form_does_not_echo_password(self) -> None:
         invalid = self.client.post(f"{AUTH}/register", json={**SIGNUP, "email": "bad-email", "password": "too short"})
         self.assertEqual(invalid.status_code, 422)
         self.assertNotIn("too short", invalid.text)
         self.assertNotIn("input", invalid.json()["detail"][0])
-        self.assertEqual(self.client.post(f"{AUTH}/register", json={**SIGNUP, "date_of_birth": "2999-01-01"}).status_code, 422)
-        first = self.client.post(f"{AUTH}/register", json={**SIGNUP, "date_of_birth": f"{date.today().year - 10}-01-01"})
-        self.assertEqual(first.status_code, 201, first.text)
-        self.assertFalse(verify_token(first.json()["access_token"], self.secret).is_adult)
+
+    def test_previous_underage_email_accounts_keep_their_eligibility(self) -> None:
+        first = self.client.post(f"{AUTH}/register", json=SIGNUP).raise_for_status()
+        with transaction(self.db_path) as db:
+            db.execute("UPDATE users SET is_adult = 0, date_of_birth = ? WHERE user_id = ?",
+                       ("2020-01-01", first.json()["user"]["id"]))
         self.assertEqual(self.client.post(f"{AUTH}/register", json=SIGNUP).status_code, 409)
-        login = self.client.post(f"{AUTH}/login", json={"email": SIGNUP["email"], "password": PASSWORD})
-        self.assertFalse(login.json()["user"]["is_adult"])
+        login = self.client.post(f"{AUTH}/login", json={"email": SIGNUP["email"], "password": PASSWORD}).raise_for_status()
+        self.assertFalse(verify_token(login.json()["access_token"], self.secret).is_adult)

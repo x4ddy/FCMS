@@ -90,7 +90,7 @@ function MemberRow({ member, household, session, busy, onDecideAge, onTransfer, 
         {/* Members only see their own role. */}
         {role && <span className={`tag ${role === 'primary' ? 'accent' : ''}`}>{role === 'primary' ? 'Admin' : member.is_adult ? 'Primary user' : 'Child user'}</span>}
         {member.age_status === 'PENDING' && <span className="tag warn">
-          Age check{member.claimed_age != null ? `: says ${member.claimed_age}` : ' waiting'}</span>}
+          {member.claimed_age != null ? `Age check: says ${member.claimed_age}` : 'Age check: 18+ declared'}</span>}
         {member.age_status === 'REJECTED' && <span className="tag bad">Age not approved</span>}
       </span>
     </div>

@@ -212,9 +212,6 @@ export function accountApi(token) {
     saveUsername: (displayName, owner) => request(`${api}/auth/profile`, {
       token, owner, method: 'PATCH', body: { display_name: displayName },
     }),
-    saveAge: (dateOfBirth) => request(`${api}/auth/age`, {
-      token, method: 'POST', body: { date_of_birth: dateOfBirth },
-    }),
     quote: (body) => request(`${api}/checkout/quotes`, { token, method: 'POST', body }),
     placeOrder: (body, idempotencyKey) => request(`${api}/checkout/orders`, {
       token, method: 'POST', body, idempotencyKey,
