@@ -10,5 +10,6 @@ __pycache__/
 *.sqlite3-*
 node_modules/
 /frontend/dist/
+/frontend/.vercel/
 *.log
 /FamilyCart_Update.zip
