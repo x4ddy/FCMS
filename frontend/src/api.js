@@ -326,9 +326,14 @@ export function householdApi(token, householdId) {
   }
 }
 
-export function connectLists(token, householdId) {
-  const url = new URL(`${api}/households/${encodeURIComponent(householdId)}/lists/live`, window.location.href)
+function liveSocketUrl(path) {
+  const url = new URL(path, import.meta.env?.VITE_FAMILYCART_API_ORIGIN || window.location.href)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  return url
+}
+
+export function connectLists(token, householdId) {
+  const url = liveSocketUrl(`${api}/households/${encodeURIComponent(householdId)}/lists/live`)
   const socket = new WebSocket(url)
   socket.addEventListener('open', () => socket.send(JSON.stringify({ token: activeAccessToken || token })))
   return socket
@@ -336,8 +341,7 @@ export function connectLists(token, householdId) {
 
 export function connectCarts(token, householdId, cartId, pending = () => []) {
   const household = `${api}/households/${encodeURIComponent(householdId)}`
-  const url = new URL(`${household}/live`, window.location.href)
-  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  const url = liveSocketUrl(`${household}/live`)
   if (cartId) url.searchParams.set('cart_id', cartId)
   const socket = new WebSocket(url)
   socket.addEventListener('open', () => socket.send(JSON.stringify({ token: activeAccessToken || token, pending: pending() })))

@@ -1,0 +1,41 @@
+services:
+  - type: web
+    name: familycart-api
+    runtime: docker
+    region: singapore
+    plan: free
+    healthCheckPath: /health
+    buildFilter:
+      paths:
+        - backend/**
+        - Dockerfile
+        - .dockerignore
+        - render.yaml
+    envVars:
+      - key: FAMILYCART_DB_MODE
+        value: supabase
+      - key: FAMILYCART_USER_DATABASE_URL
+        sync: false
+      - key: FAMILYCART_DATABASE_URL
+        sync: false
+      - key: FAMILYCART_DB_POOL_MAX
+        value: "3"
+      - key: FAMILYCART_GOOGLE_CLIENT_ID
+        sync: false
+      - key: FAMILYCART_ALLOWED_ORIGINS
+        sync: false
+      - key: FAMILYCART_COOKIE_SECURE
+        value: "1"
+      - key: FAMILYCART_JWT_SECRET
+        generateValue: true
+      - key: FAMILYCART_REDIS_URL
+        fromService:
+          type: keyvalue
+          name: familycart-cache
+          property: connectionString
+
+  - type: keyvalue
+    name: familycart-cache
+    region: singapore
+    plan: free
+    ipAllowList: []

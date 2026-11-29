@@ -119,8 +119,8 @@ function App() {
   const [deliveryChoice, setDeliveryChoice] = useState(null)
   const [grants, setGrants] = useState([])
   const [picked, setSelected] = useState(() => new Set())
-  // "Select all" also covers items that arrive afterwards, until something is unticked.
-  const [allSelected, setAllSelected] = useState(false)
+  // Start with all items selected, including new arrivals, until something is unticked.
+  const [allSelected, setAllSelected] = useState(true)
   // This person's cart changes that the server has not confirmed yet, in every household.
   const [operations, setOperations] = useState([])
   // A checked-out cart -> the cart that took its place, for changes made before it did.
@@ -210,7 +210,7 @@ function App() {
   function forgetCart() {
     editRevision.current = 0
     alreadyApplied.current.clear()
-    setCart(null); setGrants([]); setSelected(new Set()); setAllSelected(false)
+    setCart(null); setGrants([]); setSelected(new Set()); setAllSelected(true)
     setInventory(null); setDeliveryChoice(null)
   }
 
@@ -576,6 +576,7 @@ function App() {
     setConfirmation(placed)
     refreshInventory()
     setSelected(new Set())
+    setAllSelected(true)
     if (attempt.cart.household_id !== householdId) return
     const next = placed.next_cart
     if (!next) { reloadCart(attempt.cart.cart_id); return }
@@ -699,7 +700,7 @@ function App() {
   function selectCart(id) {
     if (id === cartIdRef.current) return
     queue.current?.seal()
-    setCart(null); setGrants([]); setSelected(new Set()); setAllSelected(false)
+    setCart(null); setGrants([]); setSelected(new Set()); setAllSelected(true)
     setCartId(id)
     cartIdRef.current = id
     reloadCart(id)

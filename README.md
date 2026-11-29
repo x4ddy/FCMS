@@ -21,7 +21,27 @@ backend/
 docs/                             Architecture and legacy implementation notes
 ```
 
-The frontend uses `/api/v1` for HTTP and WebSocket requests. In development, Vite on port `5173` proxies `/api` to the Gateway on port `8000`. Auth, Refresh, FamilyCart, and Maps run on private loopback ports.
+The frontend uses `/api/v1` for HTTP and WebSocket requests. In development, Vite on port `5173` proxies `/api` to the Gateway on port `8000`. Auth, Refresh, FamilyCart, and Maps run on private loopback ports. In the hosted setup, Vercel forwards HTTP requests and the browser connects to the Render gateway for WebSockets.
+
+## Deploy to Render and Vercel
+
+Both platforms use the same GitHub repository. Use a Supabase project with the [FamilyCart migrations](#supabase-postgresql) applied and have the two service connection URLs ready. If the database is already in use, apply only pending migrations.
+
+1. Push the deployment files to the branch you want to host. In Render, create a **Blueprint** from that repository and branch. The root `render.yaml` creates a Docker web service and a private Redis-compatible Key Value instance in Singapore. Both start on the free plan.
+2. In the Render setup, fill in these environment variables. The Blueprint generates the JWT secret and supplies the Redis URL.
+
+   | Variable | Value |
+   | --- | --- |
+   | `FAMILYCART_USER_DATABASE_URL` | Supabase session-pooler URL for `familycart_identity`, with `sslmode=require` |
+   | `FAMILYCART_DATABASE_URL` | Supabase session-pooler URL for `familycart_shopping`, with `sslmode=require` |
+   | `FAMILYCART_GOOGLE_CLIENT_ID` | Google OAuth **Web application** client ID |
+   | `FAMILYCART_ALLOWED_ORIGINS` | The expected Vercel production origin, such as `https://your-project.vercel.app`. Update it after Vercel assigns the final URL if it differs. |
+
+3. Once the Render deploy is healthy, open its `/health` URL and confirm it returns `{"status":"ok"}`. In Vercel, import the same GitHub repository, set **Root Directory** to `frontend`, and set `VITE_FAMILYCART_API_ORIGIN` for **Production** to the Render service origin, for example `https://familycart-api.onrender.com`. `frontend/vercel.ts` configures the Vite build, the API rewrite, and order-history links. The Google client ID is supplied by the backend.
+4. Add the final Vercel origin under **Authorized JavaScript origins** for the Google OAuth client. Set `FAMILYCART_ALLOWED_ORIGINS` in Render to the same origin, without a trailing slash. To enable sign-in on an additional stable domain, add that origin in Google and include it in Render's comma-separated list. [Google Identity setup](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid)
+5. Open the Vercel URL and check that `/api/v1/auth/google/config` returns the configured client ID. Sign in, reload to verify session restore, and reopen an order-history link. With the same household open in two browsers, change a shared cart or list and confirm the other browser receives the update. The default update interval is 20 seconds.
+
+The free Render web service sleeps after 15 idle minutes and can take about a minute to wake. For a demo, open the gateway's `/health` URL and wait for a successful response before testing the frontend. [Render free tier](https://render.com/docs/free)
 
 ## One-click launch on Windows
 
