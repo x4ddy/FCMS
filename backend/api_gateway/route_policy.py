@@ -40,7 +40,7 @@ _NORMAL = {
 _CRITICAL = {
     "POST": ("checkout/orders", "auth/age", rf"{H}/child-codes", rf"{H}/leave"),
     "PATCH": ("auth/profile",),
-    "PUT": (rf"{H}/members/{S}/primary", rf"{H}/members/{S}/age"),
+    "PUT": (rf"{H}/members/{S}/primary",),
     "DELETE": (H, rf"{H}/members/{S}"),
 }
 

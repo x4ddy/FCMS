@@ -28,7 +28,7 @@ from backend.shared.tokens import Identity, verify_token
 
 from .app import (
     Caller, CartResponse, household_access, record_cart_change, require_product_for_cart,
-    change_waiting, require_visible_cart, shared_quantity, viewer_age, visible_product,
+    change_waiting, require_visible_cart, shared_quantity, visible_product,
 )
 from . import checkout, checkout_session
 from .operations import Operation, OperationKey
@@ -572,7 +572,6 @@ def move_to_cart(
 # ---------------------------------------------------------------------------
 def lists_view(connection, snapshot: dict, caller: Identity) -> dict:
     is_primary = viewer_role(snapshot, caller.user_id)
-    caller, _ = viewer_age(snapshot, caller)
     changed = []
     for entry in snapshot["lists"]:
         if entry["archived"]:

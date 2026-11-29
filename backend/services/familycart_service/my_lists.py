@@ -4,8 +4,6 @@ Only the owner can see them, whatever household they are in. Selected products
 can be sent to a household cart, which applies that household's cart rules.
 """
 
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -15,7 +13,7 @@ from backend.shared.api import API_PREFIX
 from backend.shared.database import DatabaseConnection
 
 from . import checkout_session
-from .app import Caller, apply_account_age, household_access, require_visible_cart, visible_product
+from .app import Caller, household_access, require_visible_cart, visible_product
 from .db import transaction
 from .operations import Operation, OperationKey
 from .lists import (
@@ -30,13 +28,6 @@ LIST = f"{LISTS}/{{list_id}}"
 
 class MoveMyItems(MoveToCart):
     household_id: str
-
-
-@contextmanager
-def my_access(request: Request, caller: Caller, *, write: bool = False) -> Iterator[DatabaseConnection]:
-    with transaction(request.app.state.db_path, write=write) as db:
-        apply_account_age(db, caller)
-        yield db
 
 
 def require_my_list(db: DatabaseConnection, list_id: str, caller: Caller):
@@ -116,7 +107,7 @@ def insert(db: DatabaseConnection, request: Request, list_id: str, body: AddItem
 
 @router.get(LISTS)
 def get_lists(request: Request, caller: Caller) -> list[ListSummary]:
-    with my_access(request, caller) as db:
+    with transaction(request.app.state.db_path) as db:
         rows = db.execute(
             "SELECT id, name, updated_at FROM personal_lists WHERE user_id = ? ORDER BY updated_at DESC, id",
             (caller.user_id,),
@@ -135,7 +126,7 @@ def get_lists(request: Request, caller: Caller) -> list[ListSummary]:
 @router.post(LISTS, status_code=201)
 def create_list(body: CreateList, request: Request, caller: Caller) -> ListDetail:
     list_id, now = str(uuid4()), now_iso()
-    with my_access(request, caller, write=True) as db:
+    with transaction(request.app.state.db_path, write=True) as db:
         db.execute(
             "INSERT INTO personal_lists (id, user_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
             (list_id, caller.user_id, body.name, now, now),
@@ -145,13 +136,13 @@ def create_list(body: CreateList, request: Request, caller: Caller) -> ListDetai
 
 @router.get(LIST)
 def get_list(list_id: str, request: Request, caller: Caller) -> ListDetail:
-    with my_access(request, caller) as db:
+    with transaction(request.app.state.db_path) as db:
         return detail(db, request, caller, list_id)
 
 
 @router.patch(LIST)
 def rename_list(list_id: str, body: RenameList, request: Request, caller: Caller) -> ListDetail:
-    with my_access(request, caller, write=True) as db:
+    with transaction(request.app.state.db_path, write=True) as db:
         require_my_list(db, list_id, caller)
         db.execute("UPDATE personal_lists SET name = ?, updated_at = ? WHERE id = ?", (body.name, now_iso(), list_id))
         return detail(db, request, caller, list_id)
@@ -159,7 +150,7 @@ def rename_list(list_id: str, body: RenameList, request: Request, caller: Caller
 
 @router.delete(LIST, status_code=204)
 def delete_list(list_id: str, request: Request, caller: Caller) -> Response:
-    with my_access(request, caller, write=True) as db:
+    with transaction(request.app.state.db_path, write=True) as db:
         require_my_list(db, list_id, caller)
         db.execute("DELETE FROM personal_list_items WHERE list_id = ?", (list_id,))
         db.execute("DELETE FROM personal_lists WHERE id = ?", (list_id,))
@@ -169,7 +160,7 @@ def delete_list(list_id: str, request: Request, caller: Caller) -> Response:
 @router.post(f"{LIST}/items", status_code=201)
 def add_item(list_id: str, body: AddItem, request: Request, caller: Caller) -> ListItem:
     now = now_iso()
-    with my_access(request, caller, write=True) as db:
+    with transaction(request.app.state.db_path, write=True) as db:
         require_my_list(db, list_id, caller)
         item_id = insert(db, request, list_id, body, caller, now)
         touch(db, list_id, now)
@@ -179,7 +170,7 @@ def add_item(list_id: str, body: AddItem, request: Request, caller: Caller) -> L
 @router.post(f"{LIST}/items/bulk", status_code=201)
 def add_items(list_id: str, body: AddItems, request: Request, caller: Caller) -> ListDetail:
     started = datetime.now(timezone.utc)
-    with my_access(request, caller, write=True) as db:
+    with transaction(request.app.state.db_path, write=True) as db:
         require_my_list(db, list_id, caller)
         for index, item in enumerate(body.items):
             insert(db, request, list_id, item, caller, (started + timedelta(microseconds=index)).isoformat())
@@ -189,7 +180,7 @@ def add_items(list_id: str, body: AddItems, request: Request, caller: Caller) ->
 
 @router.post(f"{LIST}/items/clear-checked")
 def clear_checked(list_id: str, request: Request, caller: Caller) -> ListDetail:
-    with my_access(request, caller, write=True) as db:
+    with transaction(request.app.state.db_path, write=True) as db:
         require_my_list(db, list_id, caller)
         db.execute("DELETE FROM personal_list_items WHERE list_id = ? AND checked = 1", (list_id,))
         touch(db, list_id, now_iso())
@@ -214,7 +205,7 @@ def change_items(list_id: str, body: ListChanges, request: Request, caller: Call
     started = datetime.now(timezone.utc)
     now = (started + timedelta(microseconds=len(body.add))).isoformat()
     skipped: list[SkippedItem] = []
-    with my_access(request, caller, write=True) as db:
+    with transaction(request.app.state.db_path, write=True) as db:
         require_my_list(db, list_id, caller)
         for index, item in enumerate(body.add):
             try:
@@ -235,7 +226,7 @@ def change_items(list_id: str, body: ListChanges, request: Request, caller: Call
 @router.patch(f"{LIST}/items/{{item_id}}")
 def update_item(list_id: str, item_id: str, body: UpdateItem, request: Request, caller: Caller) -> ListItem:
     now = now_iso()
-    with my_access(request, caller, write=True) as db:
+    with transaction(request.app.state.db_path, write=True) as db:
         require_my_list(db, list_id, caller)
         apply_update(db, request, list_id, item_id, body, caller, now)
         touch(db, list_id, now)
@@ -244,7 +235,7 @@ def update_item(list_id: str, item_id: str, body: UpdateItem, request: Request, 
 
 @router.delete(f"{LIST}/items/{{item_id}}", status_code=204)
 def delete_item(list_id: str, item_id: str, request: Request, caller: Caller) -> Response:
-    with my_access(request, caller, write=True) as db:
+    with transaction(request.app.state.db_path, write=True) as db:
         require_my_list(db, list_id, caller)
         require_my_item(db, request, list_id, item_id, caller)
         db.execute("DELETE FROM personal_list_items WHERE id = ?", (item_id,))

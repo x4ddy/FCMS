@@ -6,8 +6,7 @@ import os
 import secrets
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
-from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from random import uniform
 from typing import Annotated
 from uuid import uuid4
@@ -26,7 +25,7 @@ from starlette.responses import JSONResponse
 
 from backend.shared.api import API_PREFIX
 from backend.shared.cache import cache_redis_url, live_redis_url
-from backend.shared.database import DatabaseConnection, database_error_types, database_unavailable_types
+from backend.shared.database import DatabaseConnection, database_unavailable_types
 from backend.shared.demo_members import MEMBERS_BY_ID
 from backend.shared.maps import (
     Coordinates, CoverageResult, Latitude, Longitude, MAPS_UNAVAILABLE, address_validation_error,
@@ -34,7 +33,7 @@ from backend.shared.maps import (
 )
 from backend.shared.tokens import Identity, is_child_account, load_jwt_secret, verify_token
 from backend.services.refresh_service.service import session_profile
-from backend.services.user_service.db import birth_dates, database_path as user_database_path
+from backend.services.user_service.db import database_path as user_database_path, email_account_ids
 
 from . import checkout, checkout_session, child_codes
 from .operations import Operation, OperationKey, applied_keys, event_key
@@ -147,19 +146,11 @@ class MemberResponse(BaseModel):
     display_name: str
     role: str | None = None
     is_adult: bool | None = None
-    # Only sent to the primary, who decides.
-    age_status: str | None = None
-    claimed_age: int | None = None
-
-
-class AgeDecision(BaseModel):
-    approved: bool = Field(strict=True)
 
 
 class HouseholdCapabilities(BaseModel):
     can_create_adults_only_cart: bool
     is_adult: bool
-    age_status: str
 
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
@@ -220,7 +211,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.products = load_catalogue()
     app.state.user_db_path = user_database_path()
     app.state.demo_checkout = os.environ.get("FAMILYCART_DEMO_CHECKOUT", "0") == "1"
+    email_accounts = email_account_ids(app.state.user_db_path)
     with transaction(app.state.db_path, write=True) as db:
+        # Clear old household age decisions for existing email accounts on startup.
+        for offset in range(0, len(email_accounts), 500):
+            users = email_accounts[offset:offset + 500]
+            marks = ", ".join("?" for _ in users)
+            db.execute(
+                f"""UPDATE household_members SET is_adult = 1, age_status = 'APPROVED'
+                    WHERE is_adult = 0 AND user_id IN ({marks})""",
+                users,
+            )
         checkout.seed_inventory(db, app.state.products)
     app.state.maps_url = maps_service_url()
     app.state.maps_http = httpx.Client(timeout=httpx.Timeout(4, connect=1), trust_env=False)
@@ -261,43 +262,13 @@ for error_type in database_unavailable_types():
     app.add_exception_handler(error_type, database_unavailable)
 
 
-@dataclass
-class RequestIdentity:
-    """The caller of one request.
-
-    ``is_adult`` starts as what the account says. household_access() lowers it when
-    that household's primary has not approved it, so every later rule sees the result.
-    """
-
-    user_id: str
-    is_adult: bool
-    session_id: str | None = None
-
-
-def age_allowed(age_status: str | None) -> bool:
-    return age_status in (None, "APPROVED")
-
-
-def apply_account_age(db: DatabaseConnection, caller) -> None:
-    """Outside any one household: a member still waiting everywhere does not count as an adult."""
-    if not caller.is_adult:
-        return
-    statuses = [row["age_status"] for row in db.execute(
-        "SELECT age_status FROM household_members WHERE user_id = ? AND active = 1",
-        (caller.user_id,),
-    ).fetchall()]
-    if statuses and not any(age_allowed(status) for status in statuses):
-        caller.is_adult = False
-
-
 def require_identity(
     request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
-) -> RequestIdentity:
+) -> Identity:
     if credentials is not None:
         try:
-            identity = verify_token(credentials.credentials, request.app.state.jwt_secret)
-            return RequestIdentity(identity.user_id, identity.is_adult, identity.session_id)
+            return verify_token(credentials.credentials, request.app.state.jwt_secret)
         except InvalidTokenError:
             pass
 
@@ -308,7 +279,7 @@ def require_identity(
     )
 
 
-Caller = Annotated[RequestIdentity, Depends(require_identity)]
+Caller = Annotated[Identity, Depends(require_identity)]
 
 
 @contextmanager
@@ -334,8 +305,6 @@ def household_access(
                     detail=f"Your household access was revoked. Contact {primary_name}, the household admin.",
                 )
             raise HTTPException(status_code=404, detail="Household not found")
-        if isinstance(caller, RequestIdentity) and not age_allowed(member["age_status"]):
-            caller.is_adult = False
         # The household profile identifies the current primary, including after a transfer.
         yield db, member["owner_id"] == caller.user_id
 
@@ -427,7 +396,7 @@ def household_members(db: DatabaseConnection, household_id: str, *, include_role
     rows = db.execute(
         """
         SELECT members.user_id, household.admin_id AS owner_id,
-               members.display_name, members.is_adult, members.age_status
+               members.display_name, members.is_adult
         FROM household_members AS members
         JOIN households AS household ON household.id = members.household_id
         WHERE members.household_id = ? AND members.active = 1
@@ -448,7 +417,6 @@ def household_members(db: DatabaseConnection, household_id: str, *, include_role
                 if include_roles and row["is_adult"] is not None
                 else bool(fixture and fixture.identity.is_adult) if include_roles else None
             ),
-            age_status=(row["age_status"] or "APPROVED") if include_roles else None,
         ))
     return members
 
@@ -678,11 +646,11 @@ def accept_invitation(
             raise HTTPException(status_code=400, detail="Invitation is invalid or expired")
         db.execute(
             """INSERT INTO household_members (household_id, user_id, active, display_name, is_adult, age_status)
-               VALUES (?, ?, 1, ?, 0, ?)
+               VALUES (?, ?, 1, ?, ?, ?)
                ON CONFLICT (household_id, user_id) DO UPDATE SET
-                 active = 1, display_name = excluded.display_name, is_adult = 0, age_status = excluded.age_status""",
-            # Saying "18 or over" is only a claim until this household's primary approves it.
-            (household_id, caller.user_id, body.display_name, "PENDING" if caller.is_adult else "NONE"),
+                 active = 1, display_name = excluded.display_name, is_adult = excluded.is_adult,
+                 age_status = excluded.age_status""",
+            (household_id, caller.user_id, body.display_name, int(caller.is_adult), "APPROVED" if caller.is_adult else "NONE"),
         )
         db.execute(
             """INSERT INTO cart_grants (household_id, cart_id, member_id)
@@ -716,9 +684,6 @@ def list_products(request: Request, caller: Caller, q: str = "", household_id: s
     if household_id is not None:
         with household_access(request, household_id, caller):
             pass
-    elif caller.is_adult:
-        with transaction(request.app.state.db_path) as db:
-            apply_account_age(db, caller)
     query = q.strip().casefold()
     return [
         product for product in request.app.state.products.values()
@@ -744,8 +709,6 @@ def visible_contributions(connection: HTTPConnection, caller: Identity, rows: li
 
 @app.get(f"{API_PREFIX}/products/{{sku}}")
 def get_product(request: Request, sku: SKU, caller: Caller) -> Product:
-    with transaction(request.app.state.db_path) as db:
-        apply_account_age(db, caller)
     return visible_product(request, sku, caller)
 
 
@@ -759,10 +722,9 @@ def list_carts(
 
 @app.get(f"{HOUSEHOLD}/capabilities")
 def household_capabilities(household_id: str, request: Request, caller: Caller) -> HouseholdCapabilities:
-    with household_access(request, household_id, caller) as (db, is_primary):
+    with household_access(request, household_id, caller) as (_, is_primary):
         return HouseholdCapabilities(
             can_create_adults_only_cart=can_create_adults_only_cart(caller, is_primary), is_adult=caller.is_adult,
-            age_status=active_member(db, household_id, caller.user_id)["age_status"] or "APPROVED",
         )
 
 
@@ -862,7 +824,7 @@ def set_cart_store(
         if not cart.can_checkout:
             raise checkout.error(403, "AGE_ELIGIBILITY_REQUIRED", "Setting delivery requires an adult account.")
         address = checkout.saved_address(db, reference, body, caller.user_id, lock=False)
-    require_checkout_adult(request, caller, reference)
+    require_checkout_adult(request, caller)
     resolved, = checkout.resolve_groups([{"address": address}], lambda lat, lon: resolve_address_pin(request, lat, lon))
     store_id = resolved["store_id"]
     changed = False
@@ -946,10 +908,9 @@ async def start_checkout(
 def claim_checkout(
     household_id: str, cart_id: str, request: Request, caller: Identity, key: str | None, renew: bool,
 ) -> tuple[CartDetail, bool]:
-    reference = checkout.HouseholdCart(kind="household", household_id=household_id, cart_id=cart_id)
     with household_access(request, household_id, caller):
         pass  # a stranger learns nothing about ages or carts
-    require_checkout_adult(request, caller, reference)
+    require_checkout_adult(request, caller)
     with household_access(request, household_id, caller, write=True) as (db, is_primary):
         cart = require_visible_cart(db, household_id, cart_id, caller, is_primary)
         if not cart.can_checkout:
@@ -1010,51 +971,7 @@ def remove_cart(household_id: str, cart_id: str, request: Request, caller: Calle
 def list_members(household_id: str, request: Request, caller: Caller, include_roles: bool = False) -> list[MemberResponse]:
     with household_access(request, household_id, caller) as (db, is_primary):
         require_primary(is_primary)
-        members = household_members(db, household_id, include_roles=include_roles)
-    claims = [member for member in members if member.age_status in ("PENDING", "REJECTED")]
-    if claims:
-        today = datetime.now(timezone.utc).date()
-        try:
-            births = birth_dates(request.app.state.user_db_path, [member.id for member in claims])
-        except database_error_types():
-            births = {}  # the list still works without the claimed ages
-        for member in claims:
-            if member.id in births:
-                born = date.fromisoformat(births[member.id])
-                member.claimed_age = today.year - born.year - ((today.month, today.day) < (born.month, born.day))
-    return members
-
-
-@app.put(f"{HOUSEHOLD}/members/{{member_id}}/age", status_code=204)
-def decide_member_age(
-    household_id: str, member_id: str, body: AgeDecision, request: Request, caller: Caller
-) -> Response:
-    """The primary confirms or refuses a member's claim to be 18 or over, for this household only."""
-    with household_access(request, household_id, caller, write=True) as (db, is_primary):
-        require_primary(is_primary)
-        if not caller.is_adult:
-            raise HTTPException(status_code=403, detail="Only an admin aged 18 or over can approve ages")
-        if member_id == caller.user_id:
-            raise HTTPException(status_code=409, detail="You cannot approve your own age")
-        member = active_member(db, household_id, member_id)
-        if member is None:
-            raise HTTPException(status_code=404, detail="Member not found")
-        if member["age_status"] == "NONE":
-            raise HTTPException(status_code=409, detail="This member said they are under 18")
-        db.execute(
-            """UPDATE household_members SET is_adult = ?, age_status = ?
-               WHERE household_id = ? AND user_id = ?""",
-            (int(body.approved), "APPROVED" if body.approved else "REJECTED", household_id, member_id),
-        )
-        if not body.approved:
-            db.execute(
-                """DELETE FROM cart_grants WHERE household_id = ? AND member_id = ?
-                   AND cart_id IN (SELECT id FROM carts WHERE household_id = ? AND adults_only = 1)""",
-                (household_id, member_id, household_id),
-            )
-        for cart in db.execute("SELECT id FROM carts WHERE household_id = ?", (household_id,)).fetchall():
-            record_cart_change(db, household_id, cart["id"], caller.user_id)
-    return Response(status_code=204)
+        return household_members(db, household_id, include_roles=include_roles)
 
 
 @app.put(f"{HOUSEHOLD}/members/{{member_id}}/primary")
@@ -1070,10 +987,6 @@ def promote_member(
             raise HTTPException(status_code=404, detail="Member not found")
         if is_child_account(member_id):
             raise HTTPException(status_code=409, detail="A child account cannot manage a household")
-        if target["age_status"] == "PENDING":
-            # Nobody could approve them once they are the primary.
-            raise HTTPException(status_code=409, detail="Approve or reject this member's age first")
-
         db.execute("UPDATE households SET admin_id = ? WHERE id = ?", (member_id, household_id))
         # Keep the household's delivery locations under the new admin's control.
         db.execute(
@@ -1198,19 +1111,15 @@ def checkout_profile(request: Request, caller: Identity):
     return profile
 
 
-def require_checkout_adult(request: Request, caller: Identity, reference) -> None:
+def require_checkout_adult(request: Request, caller: Identity) -> None:
     profile = checkout_profile(request, caller)
-    with transaction(request.app.state.db_path) as db:
-        member = active_member(db, reference.household_id, caller.user_id)
-        if member is not None and not age_allowed(member["age_status"]):
-            caller.is_adult = False
     if not checkout.eligible(caller) or not profile["is_adult"]:
         raise checkout.error(403, "AGE_ELIGIBILITY_REQUIRED", "Checkout requires an adult account.")
 
 
 @app.post(f"{API_PREFIX}/checkout/quotes", status_code=201)
 def review_checkout(body: checkout.QuoteInput, request: Request, response: Response, caller: Caller) -> dict:
-    require_checkout_adult(request, caller, body.cart)
+    require_checkout_adult(request, caller)
     # Previously issued quotes can still be placed until their original expiry.
     if body.overrides:
         raise checkout.error(422, "SINGLE_ADDRESS_REQUIRED", "Choose one delivery address for the order.")
@@ -1258,7 +1167,6 @@ def place_order(
                 raise checkout.error(422, "MOCK_OUTCOME_DISABLED", "Mock payment overrides are disabled.")
             reviewed, expires_at = checkout.load_quote(db, body.quote_id, caller.user_id)
             selection = checkout.QuoteInput.model_validate(reviewed["state"]["selection"])
-            require_checkout_adult(request, caller, selection.cart)
             state = checkout.revalidate(db, reviewed["state"], selection, caller, products, lock=False)
         groups = checkout.resolve_groups(state["groups"], lambda lat, lon: resolve_address_pin(request, lat, lon))
         if groups != reviewed["groups"]:
@@ -1280,7 +1188,7 @@ def place_order(
         refuse_other_checkout(db, selection.cart, caller)
         checkout.load_quote(db, body.quote_id, caller.user_id)
         checkout.revalidate(db, reviewed["state"], selection, caller, products, lock=True)
-        require_checkout_adult(request, caller, selection.cart)
+        require_checkout_adult(request, caller)
         order_id = checkout.claim_order(db, caller.user_id, key, attempt, body, selection, groups)
         if order_id is None:
             existing = replay(db)
@@ -1483,7 +1391,7 @@ def grant_access(
             return cart_grantees(db, cart, include_creator=True)
         if cart.adults_only and not member["is_adult"]:
             raise HTTPException(
-                status_code=403, detail="Adults-only grants require a verified adult member"
+                status_code=403, detail="Adults-only grants require an adult account"
             )
         db.execute(
             "UPDATE carts SET creator_revoked = 0 WHERE id = ? AND creator_id = ?",
@@ -1725,26 +1633,16 @@ def remove_contribution(
         return save_quantity(db, request, household_id, cart, sku, contributor_id, 0, caller)
 
 
-def viewer_age(snapshot: dict, caller: Identity) -> tuple[Identity, str]:
-    """The viewer as this household sees them: an adult only once their age is approved here."""
-    member = next(member for member in snapshot["members"] if member["id"] == caller.user_id)
-    status = member.get("age_status") or "APPROVED"
-    if caller.is_adult and not age_allowed(status):
-        caller = replace(caller, is_adult=False)
-    return caller, status
-
-
 def view_for(
     connection: HTTPConnection, snapshot: dict, caller: Identity, cart_id: str | None, *, batch: bool
 ) -> dict:
     """What one viewer's cart page should show, worked out in memory from a household snapshot.
 
     Mirrors the REST rules: cart_access() decides visibility, the member list hides
-    roles and age flags from non-primaries, and only the primary sees cart grants.
+    roles from non-primaries, and only the primary sees cart grants.
     """
     is_primary = viewer_role(snapshot, caller.user_id)
     can_view_admin_address = not is_child_account(caller.user_id)
-    caller, age_status = viewer_age(snapshot, caller)
     members = sorted((member for member in snapshot["members"] if member["active"]), key=lambda member: member["id"])
     carts = []
     for cart in snapshot["carts"]:
@@ -1759,14 +1657,13 @@ def view_for(
         "household_role": "primary" if is_primary else "member",
         "can_create_adults_only_cart": can_create_adults_only_cart(caller, is_primary),
         # Every household member may see display names so cart activity can
-        # be attributed. Roles and age flags remain primary-only fields.
+        # be attributed. Roles remain primary-only fields.
         "members": [
             MemberResponse(
                 id=member["id"], display_name=member["display_name"],
                 is_child_account=True if is_primary and is_child_account(member["id"]) else None,
                 role=("primary" if member["id"] == snapshot["owner_id"] else "member") if is_primary else None,
                 is_adult=member["is_adult"] if is_primary else None,
-                age_status=member.get("age_status") if is_primary else None,
             ).model_dump()
             for member in members
         ],
@@ -1777,7 +1674,6 @@ def view_for(
             or (can_view_admin_address and address["created_by"] == snapshot["owner_id"])
         ],
         "is_adult": caller.is_adult,
-        "age_status": age_status,
         "member_requests": [
             item for item in snapshot.get("member_requests", [])
             if (is_primary and item["status"] == "PENDING")

@@ -243,7 +243,6 @@ routes refuse it at once. With Redis down the database decides; with both down t
 | Reopen an order confirmation | `GET /api/v1/orders/{order_id}` |
 | Revoke a household member | `DELETE /api/v1/households/{household_id}/members/{member_id}` |
 | Private lists (My lists) | `GET/POST /api/v1/my-lists` and `/api/v1/my-lists/{list_id}/...` |
-| Approve or reject a member's age | `PUT /api/v1/households/{household_id}/members/{member_id}/age` |
 | Shared shopping lists | `GET/POST /api/v1/households/{household_id}/lists` |
 | Read, rename, or delete a list | `GET/PATCH/DELETE /api/v1/households/{household_id}/lists/{list_id}` |
 | Add, edit, tick, or remove list items | `POST .../lists/{list_id}/items`, `PATCH/DELETE .../items/{item_id}` |
@@ -258,6 +257,8 @@ routes refuse it at once. With Redis down the database decides; with both down t
 The Gateway exposes `GET /health` for infrastructure checks.
 
 In **Household → Members**, the admin can choose **Add Child** and share the six-character, case-sensitive alphanumeric code privately. The child selects **Login / Register → Use a child code**, enters the code, and chooses a display name. The code expires after 24 hours. The first browser to redeem it joins the household. A retry from that browser can recover the initial session. After logout, the admin can choose **Get sign-in code** beside the child's name to sign them back into the same account. Children can add age-appropriate products to shared carts they can access. Only the household admin can remove a child from the household. Adult products, checkout, address creation and household creation are restricted.
+
+Members who join with an email account get the Primary user role automatically. The admin creates child accounts separately with **Add Child**.
 
 Email registration accepts `email`, `password`, and `display_name`. Sign-in accepts `email` and `password`. Checkout placement takes a `quote_id` and an `Idempotency-Key` header. Send the same quote and key to recover a successful submission. To fetch another page of Order History, pass the returned `next_cursor` as `before`.
 

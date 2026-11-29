@@ -111,8 +111,8 @@ def lock_cart(db, reference, caller) -> None:
     lock_household(db, reference.household_id)
 
 
-def eligible(caller, age_status: str | None = None) -> bool:
-    return caller.is_adult and age_status in (None, "APPROVED") and not is_child_account(caller.user_id)
+def eligible(caller) -> bool:
+    return caller.is_adult and not is_child_account(caller.user_id)
 
 
 def cart_state(db, reference, caller):
@@ -121,7 +121,7 @@ def cart_state(db, reference, caller):
     if member is None:
         raise error(404, "CART_NOT_FOUND", "Cart not found.")
     is_admin = member["owner_id"] == caller.user_id
-    if not eligible(caller, member["age_status"]):
+    if not eligible(caller):
         raise error(403, "AGE_ELIGIBILITY_REQUIRED", "Checkout requires an adult account.")
     cart = load_carts(db, household_id, caller.user_id, reference.cart_id).fetchone()
     granted = cart is not None and (is_admin or (

@@ -298,9 +298,6 @@ export function householdApi(token, householdId) {
     }),
     // What this household allows, which depends on whether the primary approved the caller's age.
     products: () => request(`${api}/products?${new URLSearchParams({ household_id: householdId })}`, { token }),
-    decideAge: (memberId, approved) => request(`${household}/members/${encodeURIComponent(memberId)}/age`, {
-      token, method: 'PUT', body: { approved },
-    }),
     ...listApi(token, `${household}/lists`),
     setQuantity: (id, sku, quantity) => request(`${contributionPath(id, sku)}/me`, {
       token, method: 'PUT', body: { quantity },

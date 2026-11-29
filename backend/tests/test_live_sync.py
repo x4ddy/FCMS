@@ -128,7 +128,6 @@ class LiveSyncTests(unittest.TestCase):
             self.client.post("/api/v1/household-invitations/accept", headers=headers, json={
                 "invitation_code": code, "display_name": name, "address": HOME,
             })
-        self.client.put(f"{self.root}/members/{self.member_id}/age", headers=self.primary, json={"approved": True})
         [self.cart] = self.client.get(f"{self.root}/carts", headers=self.primary).json()
         with transaction(app.state.db_path, write=True) as db:
             db.execute("UPDATE carts SET inventory_store_id = 'uae-dubai' WHERE id = ?", (self.cart["id"],))

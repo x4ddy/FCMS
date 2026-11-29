@@ -235,6 +235,7 @@ function App() {
       queue.current?.signedIn()
       setSession((current) => current && {
         ...current, access_token: nextToken,
+        is_adult: refreshedUser?.is_adult ?? current.is_adult,
         user: refreshedUser ? {
           ...current.user, display_name: refreshedUser.display_name, is_adult: refreshedUser.is_adult,
           email: refreshedUser.email ?? current.user.email,
@@ -250,7 +251,7 @@ function App() {
       setHousehold(null); setCarts([]); setMembers([]); setAddresses([]); setCartId(null); setMemberRequests([])
       setInvitation(null)
       setProducts(await accountApi(accessToken).products())
-      setSession((current) => current && { ...current, is_adult: current.user.is_adult, age_status: undefined })
+      setSession((current) => current && { ...current, is_adult: current.user.is_adult })
       return
     }
     const selectedApi = householdApi(accessToken, chosen.id)
@@ -340,13 +341,10 @@ function App() {
           setSession((current) => current && {
             ...current,
             can_create_adults_only_cart: snapshot.can_create_adults_only_cart,
-            is_adult: snapshot.is_adult, age_status: snapshot.age_status,
+            is_adult: snapshot.is_adult,
           })
         }
-        if (snapshot.members) setMembers((current) => snapshot.members.map((member) => ({
-          // Claimed ages come from the member list, not from live updates.
-          ...member, claimed_age: current.find((other) => other.id === member.id)?.claimed_age,
-        })))
+        if (snapshot.members) setMembers(snapshot.members)
         if (snapshot.addresses) setAddresses(snapshot.addresses)
         if (snapshot.member_requests) {
           const known = requestIds.current
@@ -430,7 +428,7 @@ function App() {
     selectCart((carts.find((item) => !item.adults_only) ?? carts[0]).id)
   }, [householdId, carts, cartId])
 
-  // Which products may be seen can change when the primary decides on an age.
+  // Refresh the catalog when the signed-in account's eligibility changes.
   const firstAge = useRef(true)
   useEffect(() => {
     if (!api || session?.is_adult === undefined) return
@@ -439,15 +437,6 @@ function App() {
     api.products().then((visible) => { if (!cancelled) setProducts(visible) }).catch(() => {})
     return () => { cancelled = true }
   }, [api, session?.is_adult])
-
-  // Ask for claimed ages when someone new is waiting for a decision.
-  const unknownAges = !isPrimary ? '' : members
-    .filter((member) => member.age_status === 'PENDING' && member.claimed_age === undefined).map((member) => member.id).join()
-  useEffect(() => {
-    if (!api || !unknownAges) return
-    api.members().then((listed) => setMembers(listed.map((member) => ({ ...member, claimed_age: member.claimed_age ?? null }))))
-      .catch(() => {})
-  }, [api, unknownAges])
 
   // Keep the checkout open while its drawer is; a closed tab frees the cart by itself.
   const checkingOut = drawer === 'checkout' && Boolean(checkoutSession.current)
@@ -902,7 +891,6 @@ function App() {
   const listApis = !account ? [] : [{ api: account, label: 'mine', title: 'My lists (private)' },
     ...(api ? [{ api, label: 'household', title: `${household.name} (shared)` }] : [])]
   const removable = useCallback((sku) => ((isPrimary ? changingTotals : own)[sku] ?? 0) > 0, [isPrimary, changingTotals, own])
-  // Admin: owns the household. Primary user: a member approved as an adult. Everyone else is a child user.
   const isAdult = session?.is_adult ?? session?.user.is_adult
   const roleName = isPrimary ? 'Admin' : isAdult ? 'Primary user' : 'Child user'
   const checkoutBy = !cart?.checkout ? null : cart.checkout.user_id === userId ? 'You'
@@ -1028,11 +1016,6 @@ function App() {
           onChildCode={issueChildCode}
           onInvite={() => run(async () => setInvitation(await api.createInvitation()))}
           onRevoke={(id) => run(async () => { await api.revokeMember(id); await refreshMembers() })}
-          onDecideAge={(id, approved) => run(async () => {
-            await api.decideAge(id, approved)
-            await refreshMembers()
-            showPopup(approved ? 'They are now a primary user.' : 'They are now a child user.')
-          })}
           onTransferHousehold={(id) => run(async () => {
             await api.transferHouseholdOwnership(id)
             const updated = await account.households()

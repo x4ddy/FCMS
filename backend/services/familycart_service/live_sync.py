@@ -138,7 +138,7 @@ def build_snapshots(
 
     for row in db.execute(
         f"""SELECT members.household_id, members.user_id, members.active,
-                   household.admin_id AS owner_id, members.display_name, members.is_adult, members.age_status
+                   household.admin_id AS owner_id, members.display_name, members.is_adult
             FROM household_members AS members
             JOIN households AS household ON household.id = members.household_id
             WHERE members.household_id IN ({marks})
@@ -162,7 +162,6 @@ def build_snapshots(
             # Same fallbacks as the REST member list and grant checks.
             "is_adult": bool(profile_adult) if profile_adult is not None else fixture_adult,
             "grant_adult": profile_adult == 1 or fixture_adult,
-            "age_status": row["age_status"] or "APPROVED",
         })
         if row["user_id"] == row["owner_id"] and row["display_name"]:
             snapshot["owner_name"] = row["display_name"]

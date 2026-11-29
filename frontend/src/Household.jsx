@@ -74,7 +74,7 @@ function RequestForm({ busy, onRequest }) {
   </form>
 }
 
-function MemberRow({ member, household, session, busy, onDecideAge, onTransfer, onRevoke, onChildCode }) {
+function MemberRow({ member, household, session, busy, onTransfer, onRevoke, onChildCode }) {
   const role = member.id === session.user.id ? household.role : member.role
   const manage = household.role === 'primary' && member.role !== 'primary'
   return <li className="member-row">
@@ -84,16 +84,9 @@ function MemberRow({ member, household, session, busy, onDecideAge, onTransfer, 
       <span>
         {/* Members only see their own role. */}
         {role && <span className={`tag ${role === 'primary' ? 'accent' : ''}`}>{role === 'primary' ? 'Admin' : member.is_adult ? 'Primary user' : 'Child user'}</span>}
-        {member.age_status === 'PENDING' && <span className="tag warn">
-          {member.claimed_age != null ? `Age check: says ${member.claimed_age}` : 'Age check: 18+ declared'}</span>}
-        {member.age_status === 'REJECTED' && <span className="tag bad">Age not approved</span>}
       </span>
     </div>
     {manage && <div className="row-actions">
-      {session.is_adult && ['PENDING', 'REJECTED'].includes(member.age_status) &&
-        <button disabled={busy} onClick={() => onDecideAge(member.id, true)}>Make primary user</button>}
-      {session.is_adult && ['PENDING', 'APPROVED'].includes(member.age_status) && (member.is_adult || member.age_status === 'PENDING') &&
-        <button className="secondary" disabled={busy} onClick={() => onDecideAge(member.id, false)}>{member.age_status === 'PENDING' ? 'Keep as child' : 'Make child user'}</button>}
       {member.is_child_account ? <button className="secondary" disabled={busy}
         onClick={() => onChildCode(member.id)}>Get sign-in code</button> :
       <button className="secondary" disabled={busy} onClick={async () => {
@@ -115,7 +108,7 @@ function MemberRow({ member, household, session, busy, onDecideAge, onTransfer, 
 export function HouseholdPage({
   household, households, session, account, carts, members, addresses, busy, invitation, roleName, memberRequests,
   onRequestMember, onDecideRequest, onCollectInvitation,
-  onLeave, onDelete, onCreate, onJoin, onSelectHousehold, onInvite, onChildCode, onNotify, onRevoke, onDecideAge, onTransferHousehold,
+  onLeave, onDelete, onCreate, onJoin, onSelectHousehold, onInvite, onChildCode, onNotify, onRevoke, onTransferHousehold,
   onOpenAddresses, onOpenLists, onOpenCart,
 }) {
   if (!household && session.user.is_child_account) return <section className="page narrow">
@@ -126,7 +119,7 @@ export function HouseholdPage({
     <p className="muted">A household has one admin, and as many primary users and child users as you like.</p>
     <HouseholdSetup api={account} busy={busy} displayName={session.user.display_name} onCreate={onCreate} onJoin={onJoin} />
   </section>
-  const self = { id: session.user.id, display_name: session.user.display_name, role: household.role, is_adult: session.is_adult, age_status: session.age_status }
+  const self = { id: session.user.id, display_name: session.user.display_name, role: household.role, is_adult: session.is_adult }
   const shown = members.length > 0 ? members : [self]
   return <section className="page">
     <div className="section-head">
@@ -135,14 +128,6 @@ export function HouseholdPage({
         <Dropdown label="Active household" value={household.id} icon="home" onChange={onSelectHousehold}
           options={households.map((item) => ({ value: item.id, label: item.name, note: item.role === 'primary' ? 'Admin' : 'Member' }))} /></div>}
     </div>
-    {session.age_status === 'PENDING' && <div className="banner" role="status">
-      <strong>Your age is waiting for approval</strong>
-      <p>The admin checks it. Until then you are a child user.</p>
-    </div>}
-    {session.age_status === 'REJECTED' && <div className="banner" role="status">
-      <strong>Your age was not approved</strong>
-      <p>You are a child user in this household. Contact the admin if this is wrong.</p>
-    </div>}
     <section className="panel">
       <div className="section-head"><h2>Members</h2>
         {household.role === 'primary' && <div className="member-invite-actions">
@@ -159,7 +144,7 @@ export function HouseholdPage({
       </div>}
       <ul className="member-list">
         {shown.map((member) => <MemberRow key={member.id} member={member} household={household} session={session} busy={busy}
-          onDecideAge={onDecideAge} onTransfer={onTransferHousehold} onRevoke={onRevoke} onChildCode={onChildCode} />)}
+          onTransfer={onTransferHousehold} onRevoke={onRevoke} onChildCode={onChildCode} />)}
       </ul>
     </section>
     {roleName !== 'Child user' && (roleName === 'Primary user' || memberRequests.length > 0) && <section className="panel">

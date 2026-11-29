@@ -176,7 +176,7 @@ def active_member(
     row_lock = "FOR SHARE OF members, household" if lock and db.dialect == "postgresql" else ""
     return db.execute(
         f"""
-        SELECT household.admin_id AS owner_id, members.age_status, members.is_adult
+        SELECT household.admin_id AS owner_id, members.is_adult
         FROM household_members AS members
         JOIN households AS household ON household.id = members.household_id
         WHERE members.household_id = ? AND members.user_id = ? AND members.active = 1
@@ -194,7 +194,7 @@ def lock_household(db: DatabaseConnection, household_id: str, user_id: str | Non
     """
     if db.dialect == "postgresql" and user_id is not None:
         row = db.execute(
-            """SELECT households.admin_id AS owner_id, members.age_status, members.is_adult,
+            """SELECT households.admin_id AS owner_id, members.is_adult,
                       members.user_id AS member, limits.*
                FROM households
                CROSS JOIN (

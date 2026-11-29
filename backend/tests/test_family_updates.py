@@ -1,4 +1,4 @@
-"""Age approval, shared addresses, live address updates and private lists."""
+"""Household roles, shared addresses, live address updates and private lists."""
 
 import os
 import secrets
@@ -13,10 +13,10 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from backend.services.auth_service.app import app as auth_app
 from backend.services.familycart_service import live_sync
 from backend.services.familycart_service.app import app, live_view
 from backend.services.familycart_service.db import initialize_database, transaction
-from backend.services.refresh_service.service import create_session
 from backend.services.user_service.db import initialize_database as initialize_users
 from backend.shared.tokens import Identity, issue_token
 
@@ -65,9 +65,6 @@ class FamilyCase(unittest.TestCase):
     def members(self):
         return {row["id"]: row for row in self.call("GET", f"{self.root}/members?include_roles=true", self.p)}
 
-    def decide(self, member, approved, headers=None, status=204):
-        self.call("PUT", f"{self.root}/members/{member}/age", headers or self.p, status, approved=approved)
-
     def snapshot(self):
         with transaction(app.state.db_path) as db:
             snapshots, _ = live_sync.build_snapshots(db, [self.root.split("/")[-1]], lists_since={})
@@ -80,89 +77,48 @@ class FamilyCase(unittest.TestCase):
         return dict(label=label, recipient_name=label, address_line1="1 Street", city="Dubai", latitude=25.2, longitude=55.27)
 
 
-class AgeApprovalTests(FamilyCase):
+class HouseholdRoleTests(FamilyCase):
     def sees_adult_products(self, headers):
         rows = self.call("GET", f"/products?household_id={self.root.split('/')[-1]}", headers)
         return self.adult_sku in [row["sku"] for row in rows]
 
-    def test_joining_is_only_a_claim_until_the_primary_approves(self):
-        self.assertEqual({k: v["age_status"] for k, v in self.members().items()}, {"p": "APPROVED", "m": "PENDING", "c": "NONE"})
-        self.assertTrue(self.sees_adult_products(self.p))
-        self.assertFalse(self.sees_adult_products(self.m))
-        self.assertEqual(self.call("GET", f"{self.root}/capabilities", self.m)["age_status"], "PENDING")
+    def register_email_member(self):
+        with TestClient(auth_app) as auth:
+            registered = auth.post(f"{API}/auth/email/register", json={
+                "email": "river@example.com", "password": "a long test password", "display_name": "River",
+            }).raise_for_status().json()
+        headers = {"Authorization": f"Bearer {registered['access_token']}"}
+        self.join(self.root, self.p, headers, "River")
+        return registered["user"]["id"], headers
+
+    def test_email_invite_activates_primary_user_access_immediately(self):
+        member, headers = self.register_email_member()
+        self.assertTrue(self.members()[member]["is_adult"])
+        self.assertEqual(self.members()[member]["role"], "member")
+        self.assertEqual(self.call("GET", f"{self.root}/capabilities", headers), {
+            "can_create_adults_only_cart": False, "is_adult": True,
+        })
+        self.assertTrue(self.sees_adult_products(headers))
+        self.assertFalse(self.sees_adult_products(self.c))
+        [shared] = self.call("GET", f"{self.root}/carts", headers)
+        self.assertTrue(shared["can_checkout"])
         adults_only = self.call("POST", f"{self.root}/carts", self.p, 201, name="Party", adults_only=True)["id"]
+        self.call("PUT", f"{self.root}/carts/{adults_only}/grants/{member}", self.p)
+        self.call("GET", f"{self.root}/carts/{adults_only}", headers)
+        self.assertTrue(self.live(member)["is_adult"])
+        self.call("PUT", f"{self.root}/members/{member}/age", self.p, 404, approved=False)
+        self.call("POST", f"{self.root}/child-codes", self.p, 404, member_id=member)
+        self.assertTrue(self.members()[member]["is_adult"])
+
+    def test_existing_email_members_recover_access_from_previous_household_decisions(self):
+        member, _ = self.register_email_member()
         with transaction(app.state.db_path, write=True) as db:
-            db.execute("UPDATE carts SET inventory_store_id = 'uae-dubai' WHERE id = ?", (adults_only,))
-        self.call("PUT", f"{self.root}/carts/{adults_only}/grants/m", self.p, 403)
-
-        self.decide("m", True)
-        self.assertTrue(self.sees_adult_products(self.m))
-        self.call("PUT", f"{self.root}/carts/{adults_only}/grants/m", self.p, 200)
-        self.call("PATCH", f"{self.root}/carts/{adults_only}/items/{self.adult_sku}", self.m, delta=1)
-
-        self.decide("m", False)
-        self.assertFalse(self.sees_adult_products(self.m))
-        self.call("GET", f"{self.root}/carts/{adults_only}", self.m, 404)
-        self.assertEqual(self.members()["m"]["age_status"], "REJECTED")
-
-    def test_who_may_decide(self):
-        self.decide("m", True, self.m, 403)
-        self.decide("m", True, self.c, 403)
-        self.decide("m", True, self.h("stranger"), 404)
-        self.decide("p", True, status=409)
-        self.decide("c", True, status=409)
-        self.decide("nobody", True, status=404)
-        young = self.h("young", adult=False)
-        root = self.household(young, "Young")
-        self.join(root, young, self.m, "Morgan")
-        self.call("PUT", f"{root}/members/m/age", young, 403, approved=True)
-
-    def test_creating_your_own_household_does_not_approve_you_elsewhere(self):
-        own = self.household(self.m, "Morgan")
-        self.assertTrue(self.call("GET", f"{own}/capabilities", self.m)["is_adult"])
-        self.assertFalse(self.call("GET", f"{self.root}/capabilities", self.m)["is_adult"])
-        self.assertFalse(self.sees_adult_products(self.m))
-
-    def test_a_waiting_member_is_not_an_adult_outside_the_household_either(self):
-        self.call("GET", f"/products/{self.adult_sku}", self.m, 404)
-        self.call("GET", f"/products/{self.adult_sku}", self.h("no-household"))
-
-    def test_joining_again_cannot_clear_a_decision(self):
-        self.decide("m", False)
-        self.join(self.root, self.p, self.m, "Morgan", 409)
-        self.assertEqual(self.members()["m"]["age_status"], "REJECTED")
-        self.call("DELETE", f"{self.root}/members/m", self.p, 204)
-        self.join(self.root, self.p, self.m, "Morgan")
-        self.assertEqual(self.members()["m"]["age_status"], "PENDING")
-
-    def test_ownership_waits_for_the_age_decision(self):
-        self.call("PUT", f"{self.root}/members/m/primary", self.p, 409)
-        self.decide("m", True)
-        self.call("PUT", f"{self.root}/members/m/primary", self.p)
-        self.assertTrue(self.call("GET", f"{self.root}/capabilities", self.m)["is_adult"])
-
-    def test_the_primary_sees_the_claimed_age_and_an_account_outage_does_not_break_the_list(self):
-        create_session(self.users, self.secret, Identity("m", True), "Morgan", date_of_birth="2000-01-01", google_subject="m")
-        self.assertGreaterEqual(self.members()["m"]["claimed_age"], 24)
-        with patch("backend.services.familycart_service.app.birth_dates", side_effect=sqlite3.OperationalError("down")):
-            self.assertNotIn("claimed_age", self.members()["m"])
-        self.call("GET", f"{self.root}/members?include_roles=true", self.m, 403)
-
-    def test_live_screens_follow_the_decision_and_hide_it_from_members(self):
-        self.assertEqual((self.live("m")["is_adult"], self.live("m")["age_status"]), (False, "PENDING"))
-        self.assertTrue(all(row["age_status"] is None for row in self.live("m")["members"]))
-        self.decide("m", True)
-        self.assertEqual(set(self.changed), {self.root.split("/")[-1]})
-        self.assertTrue(self.live("m")["is_adult"])
-
-    def test_waiting_member_cannot_check_out_or_order(self):
-        tokens = create_session(self.users, self.secret, Identity("m", True), "Morgan", date_of_birth="2000-01-01", google_subject="m")
-        headers = {"Authorization": f"Bearer {tokens.access_token}"}
-        household = self.root.split("/")[-1]
-        body = {"cart": {"kind": "household", "household_id": household, "cart_id": "x"},
-                "default_address": {"kind": "household", "address_id": "x"}}
-        response = self.client.post(f"{API}/checkout/quotes", headers=headers, json=body)
-        self.assertEqual((response.status_code, response.json()["detail"]["code"]), (403, "AGE_ELIGIBILITY_REQUIRED"))
+            db.execute("UPDATE household_members SET is_adult = 0, age_status = 'REJECTED' WHERE user_id = ?", (member,))
+        with TestClient(app) as restarted:
+            response = restarted.get(f"{API}{self.root}/members?include_roles=true", headers=self.p).raise_for_status()
+            members = {row["id"]: row for row in response.json()}
+            self.assertTrue(members[member]["is_adult"])
+            self.assertFalse(members["c"]["is_adult"])
 
     def test_people_who_were_members_before_keep_their_access(self):
         with TemporaryDirectory() as folder:
@@ -212,7 +168,6 @@ class FamilyAddressTests(FamilyCase):
     def test_the_view_moves_with_ownership(self):
         successor = self.h("successor")
         self.join(self.root, self.p, successor, "Successor")
-        self.decide("successor", True)
         [before] = self.call("GET", f"{self.root}/addresses", successor)
         self.call("PUT", f"{self.root}/members/successor/primary", self.p)
         self.assertEqual(self.labels(successor), ["Casey", "Morgan", "Pat"])

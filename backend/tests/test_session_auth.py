@@ -486,7 +486,6 @@ class RoutePolicyTests(unittest.TestCase):
                              ("POST", f"{h}/addresses"), ("PATCH", f"{h}/addresses/a1"), ("DELETE", f"{h}/lists/l1"),
                              ("POST", "checkout/quotes"), ("GET", "something/new"), ("GET", "auth/age")):
             self.assertIs(classify(method, path), Level.SENSITIVE, path)
-        self.assertIs(classify("PUT", f"{h}/members/m1/age"), Level.CRITICAL)
         for method, path in (("DELETE", f"{h}/members/m1"), ("PUT", f"{h}/members/m1/primary"),
                              ("POST", "checkout/orders"), ("POST", "auth/age")):
             self.assertIs(classify(method, path), Level.CRITICAL, path)

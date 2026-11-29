@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from backend.services.auth_service.app import app as auth_app
 from backend.services.refresh_service.cookies import REFRESH_COOKIE
 from backend.services.refresh_service.service import create_session, session_is_active
-from backend.services.user_service.db import transaction
+from backend.services.user_service.db import initialize_database, transaction
 from backend.shared.tokens import Identity, verify_token
 
 
@@ -85,11 +85,12 @@ class EmailAuthTests(unittest.TestCase):
         self.assertNotIn("too short", invalid.text)
         self.assertNotIn("input", invalid.json()["detail"][0])
 
-    def test_previous_underage_email_accounts_keep_their_eligibility(self) -> None:
+    def test_previous_email_accounts_get_standard_access_on_upgrade(self) -> None:
         first = self.client.post(f"{AUTH}/register", json=SIGNUP).raise_for_status()
         with transaction(self.db_path) as db:
             db.execute("UPDATE users SET is_adult = 0, date_of_birth = ? WHERE user_id = ?",
                        ("2020-01-01", first.json()["user"]["id"]))
         self.assertEqual(self.client.post(f"{AUTH}/register", json=SIGNUP).status_code, 409)
+        initialize_database(self.db_path)
         login = self.client.post(f"{AUTH}/login", json={"email": SIGNUP["email"], "password": PASSWORD}).raise_for_status()
-        self.assertFalse(verify_token(login.json()["access_token"], self.secret).is_adult)
+        self.assertTrue(verify_token(login.json()["access_token"], self.secret).is_adult)

@@ -27,13 +27,14 @@ def connect(path: DatabaseTarget) -> DatabaseConnection:
 
 def initialize_database(path: DatabaseTarget) -> None:
     if uses_supabase_schema(path, "familycart_identity"):
-        with closing(connect(path)) as database:
-            database.execute("SELECT password_hash FROM users LIMIT 0")
+        with closing(connect(path)) as database, database:
+            enable_email_accounts(database)
         return
     if is_postgres_target(path):
         schema = (Path(__file__).parent / "postgres_schema.sql").read_text(encoding="utf-8")
         with closing(connect(path)) as database:
             database.execute_script(schema)
+            enable_email_accounts(database)
             database.commit()
         return
 
@@ -91,6 +92,12 @@ def initialize_database(path: DatabaseTarget) -> None:
             database.execute("ALTER TABLE users ADD COLUMN date_of_birth TEXT")
         if "password_hash" not in columns:
             database.execute("ALTER TABLE users ADD COLUMN password_hash TEXT")
+        enable_email_accounts(database)
+
+
+def enable_email_accounts(db: DatabaseConnection) -> None:
+    db.execute("""UPDATE users SET is_adult = 1
+                  WHERE email IS NOT NULL AND password_hash IS NOT NULL AND is_adult = 0""")
 
 
 @contextmanager
@@ -108,14 +115,19 @@ def transaction(path: DatabaseTarget) -> Iterator[DatabaseConnection]:
             database.commit()
 
 
-def birth_dates(path: DatabaseTarget, user_ids: list[str]) -> dict[str, str]:
-    if not user_ids:
-        return {}
-    marks = ", ".join("?" for _ in user_ids)
+def email_account_ids(path: DatabaseTarget) -> list[str]:
+    # The standalone shopping service can start before a local identity database exists.
+    if isinstance(path, Path) and not path.exists():
+        return []
     with closing(connect(path)) as database:
-        return {row["user_id"]: row["date_of_birth"] for row in database.execute(
-            f"SELECT user_id, date_of_birth FROM users WHERE user_id IN ({marks}) AND date_of_birth IS NOT NULL", user_ids,
-        ).fetchall()}
+        if database.dialect == "sqlite":
+            columns = {row["name"] for row in database.execute("PRAGMA table_info(users)")}
+            if "password_hash" not in columns:
+                return []
+        return [row["user_id"] for row in database.execute(
+            """SELECT user_id FROM users
+               WHERE email IS NOT NULL AND password_hash IS NOT NULL""",
+        )]
 
 
 def upsert_user(
