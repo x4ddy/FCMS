@@ -3,7 +3,6 @@ import secrets
 import sqlite3
 import unittest
 from contextlib import closing
-from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -12,11 +11,10 @@ from unittest.mock import patch
 from httpx import Response
 from fastapi.testclient import TestClient
 
-from backend.services.auth_service.app import app as auth_app
-from backend.services.auth_service.google_auth import GoogleIdentity
 from backend.services.familycart_service.app import app as familycart_app, live_view
 from backend.services.familycart_service.db import initialize_database
 from backend.shared.demo_members import CHILD
+from backend.services.user_service.db import database_path, initialize_database as initialize_users
 from backend.shared.tokens import Identity, issue_token
 
 HOUSEHOLD = "/api/v1/households/demo-household"
@@ -34,32 +32,16 @@ class StageTwoTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {
             "FAMILYCART_DB_PATH": str(self.db_path),
             "FAMILYCART_JWT_SECRET": self.secret,
-            "FAMILYCART_GOOGLE_CLIENT_ID": "test.apps.googleusercontent.com",
         }))
-        identities = {
-            "primary@example.test": GoogleIdentity("user-primary", "primary@gmail.com", "Primary Customer", True),
-            "demo-child": GoogleIdentity("user-child", "child@gmail.com", "Child Member"),
-            "adult@example.test": GoogleIdentity("user-adult", "adult@gmail.com", "Adult Member", True),
-        }
-        self.enterContext(patch(
-            "backend.services.auth_service.app.verify_google_credential",
-            side_effect=lambda credential, _client_id: identities[credential[:credential.index("|")]],
-        ))
-        self.auth = self.enterContext(TestClient(auth_app))
+        initialize_users(database_path())
         self.cart = self.enterContext(TestClient(familycart_app))
         with closing(sqlite3.connect(self.db_path)) as db, db:
             db.execute("UPDATE carts SET inventory_store_id = 'uae-dubai' WHERE household_id = 'demo-household'")
-        self.primary = self.sign_in("primary@example.test", "primary-demo-2026")
-        self.child = self.sign_in("demo-child", "child-demo-2026")
+        self.primary = self.headers_for("user-primary")
+        self.child = self.headers_for("user-child", adult=False)
 
-    def sign_in(self, identifier: str, password: str) -> dict[str, str]:
-        birth = f"{date.today().year - 10}-01-01" if identifier == "demo-child" else "2000-01-01"
-        response = self.auth.post(
-            "/api/v1/auth/google",
-            json={"credential": f"{identifier}|" + "x" * 100, "date_of_birth": birth},
-        )
-        self.assertEqual(response.status_code, 200)
-        return {"Authorization": f"Bearer {response.json()['access_token']}"}
+    def headers_for(self, user_id: str, *, adult: bool = True) -> dict[str, str]:
+        return {"Authorization": "Bearer " + issue_token(Identity(user_id, adult), self.secret)}
 
     def set_milk(self, cart: str, headers: dict[str, str], quantity: object) -> Response:
         return self.cart.put(
@@ -278,7 +260,7 @@ class StageTwoTests(unittest.TestCase):
         self.assertEqual(self.cart.get(REGULAR, headers=self.child).json()["contributions"], [])
 
     def test_household_ownership_can_be_transferred_and_persists(self) -> None:
-        adult = self.sign_in("adult@example.test", "adult-demo-2026")
+        adult = self.headers_for("user-adult")
         members = f"{HOUSEHOLD}/members"
         promote = f"{members}/user-adult/primary"
         self.assertEqual(self.cart.get(CARTS, headers=adult).json(), [])

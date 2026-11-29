@@ -10,9 +10,8 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from backend.services.auth_service.app import app as auth_app
-from backend.services.auth_service.google_auth import GoogleIdentity, InvalidGoogleCredential
 from backend.services.familycart_service.app import app as familycart_app
+from backend.services.user_service.db import database_path, initialize_database as initialize_users
 from backend.shared.tokens import Identity, issue_token
 
 CARTS_URL = "/api/v1/households/demo-household/carts"
@@ -29,36 +28,17 @@ class FirstSliceTests(unittest.TestCase):
                 {
                     "FAMILYCART_DB_PATH": str(self.db_path),
                     "FAMILYCART_JWT_SECRET": self.secret,
-                    "FAMILYCART_GOOGLE_CLIENT_ID": "test.apps.googleusercontent.com",
                 },
             )
         )
-        identities = {
-            "primary@example.test": GoogleIdentity("user-primary", "primary@gmail.com", "Primary Customer", True),
-            "demo-child": GoogleIdentity("user-child", "child@gmail.com", "Child Member"),
-            "adult@example.test": GoogleIdentity("user-adult", "adult@gmail.com", "Adult Member", True),
-        }
-        self.enterContext(patch(
-            "backend.services.auth_service.app.verify_google_credential",
-            side_effect=lambda credential, _client_id: identities.get(credential[:credential.index("|")])
-            or (_ for _ in ()).throw(InvalidGoogleCredential("Google sign-in could not be verified")),
-        ))
-        self.auth = self.enterContext(TestClient(auth_app))
+        initialize_users(database_path())
         self.familycart = self.enterContext(TestClient(familycart_app))
 
-    def sign_in(self, identifier: str, password: str, user_id: str) -> dict[str, str]:
-        birth = f"{datetime.now(timezone.utc).year - 10}-01-01" if user_id == "user-child" else "2000-01-01"
-        response = self.auth.post(
-            "/api/v1/auth/google", json={"credential": f"{identifier}|" + "x" * 100, "date_of_birth": birth},
-        )
-        self.assertEqual(response.status_code, 200)
-        body = response.json()
-        self.assertEqual(body["user"]["id"], user_id)
-        self.assertTrue(body["user"]["display_name"])
-        return {"Authorization": f"Bearer {body['access_token']}"}
+    def headers_for(self, user_id: str, *, adult: bool = True) -> dict[str, str]:
+        return {"Authorization": "Bearer " + issue_token(Identity(user_id, adult), self.secret)}
 
     def test_primary_sees_both_seeded_carts(self) -> None:
-        headers = self.sign_in("primary@example.test", "primary-demo-2026", "user-primary")
+        headers = self.headers_for("user-primary")
         response = self.familycart.get(CARTS_URL, headers=headers)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
@@ -88,7 +68,7 @@ class FirstSliceTests(unittest.TestCase):
         )
 
     def test_child_is_a_member_with_no_visible_carts(self) -> None:
-        headers = self.sign_in("demo-child", "child-demo-2026", "user-child")
+        headers = self.headers_for("user-child", adult=False)
         response = self.familycart.get(CARTS_URL, headers=headers)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), [])
@@ -114,15 +94,8 @@ class FirstSliceTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 401)
                 self.assertEqual(response.headers["www-authenticate"], "Bearer")
 
-    def test_invalid_google_credential_is_rejected(self) -> None:
-        response = self.auth.post(
-            "/api/v1/auth/google", json={"credential": "unknown-user|" + "x" * 100}
-        )
-        self.assertEqual(response.status_code, 401)
-        self.assertEqual(response.json(), {"detail": "Google sign-in could not be verified"})
-
     def test_current_membership_is_checked_with_the_same_token(self) -> None:
-        headers = self.sign_in("primary@example.test", "primary-demo-2026", "user-primary")
+        headers = self.headers_for("user-primary")
         self.assertEqual(self.familycart.get(CARTS_URL, headers=headers).status_code, 200)
         with closing(sqlite3.connect(self.db_path)) as db, db:
             db.execute(

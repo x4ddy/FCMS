@@ -57,11 +57,11 @@ class GatewaySecurityTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/v1/products", headers=headers).status_code, 401)
 
     def test_gateway_adds_security_headers_and_routes_public_auth(self) -> None:
-        response = self.client.post("/api/v1/auth/google", json={"credential": "x" * 100})
+        response = self.client.post("/api/v1/auth/email/login", json={"email": "user@example.com", "password": "test"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             self.fake.requests[-1][1],
-            "http://127.0.0.1:8001/api/v1/auth/google",
+            "http://127.0.0.1:8001/api/v1/auth/email/login",
         )
         self.assertEqual(response.headers["x-content-type-options"], "nosniff")
         self.assertEqual(response.headers["x-frame-options"], "DENY")

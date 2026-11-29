@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from backend.services.user_service.db import connect, transaction, upsert_user
 from backend.shared.cache import announce_revocation
-from backend.shared.database import DatabaseTarget
+from backend.shared.database import DatabaseConnection, DatabaseTarget
 from backend.shared.tokens import ACCESS_TOKEN_LIFETIME, Identity, issue_token
 
 
@@ -114,8 +114,6 @@ def create_session(
     ip_address: str | None = None,
 ) -> SessionTokens:
     now = datetime.now(timezone.utc)
-    session_id = str(uuid4())
-    refresh_token, token_hash = _new_refresh_token(session_id, signing_secret)
     with transaction(path) as database:
         if require_date_of_birth and date_of_birth is None and database.execute(
             "SELECT 1 FROM users WHERE user_id = ? AND date_of_birth IS NOT NULL", (identity.user_id,),
@@ -125,16 +123,38 @@ def create_session(
             database, identity.user_id, display_name, identity.is_adult, now.isoformat(),
             email, google_subject, date_of_birth,
         )
-        _insert_session(database, session_id, identity.user_id, token_hash, now, user_agent, ip_address)
-    access_identity = Identity(identity.user_id, bool(profile["is_adult"]), session_id)
+        return issue_user_session(
+            database, signing_secret, Identity(identity.user_id, bool(profile["is_adult"])),
+            profile["display_name"], now=now, email=email, age_setup_required=bool(profile["age_setup_required"]),
+            user_agent=user_agent, ip_address=ip_address,
+        )
+
+
+def issue_user_session(
+    database: DatabaseConnection,
+    signing_secret: str,
+    identity: Identity,
+    display_name: str,
+    *,
+    now: datetime,
+    email: str | None = None,
+    age_setup_required: bool = False,
+    user_agent: str | None = None,
+    ip_address: str | None = None,
+) -> SessionTokens:
+    session_id = str(uuid4())
+    refresh_token, token_hash = _new_refresh_token(session_id, signing_secret)
+    _insert_session(database, session_id, identity.user_id, token_hash, now, user_agent, ip_address)
+    access_identity = Identity(identity.user_id, identity.is_adult, session_id)
     return SessionTokens(
         issue_token(access_identity, signing_secret),
         refresh_token,
         int(ACCESS_TOKEN_LIFETIME.total_seconds()),
         identity.user_id,
-        profile["display_name"],
+        display_name,
         access_identity.is_adult,
-        bool(profile["age_setup_required"]),
+        age_setup_required,
+        email,
     )
 
 

@@ -256,8 +256,6 @@ button.product-open:active:not(:disabled) { transform: none; }
 .overlay.auth .overlay-panel { justify-items: center; text-align: center; padding-block: 32px; }
 .overlay.auth .birth-date-form { width: 100%; text-align: left; }
 .auth-logo { display: grid; place-items: center; width: 64px; height: 64px; border-radius: 18px; background: var(--accent); color: var(--on-accent); }
-.google-button { min-height: 44px; color-scheme: light; }
-.google-button.disabled { opacity: .5; pointer-events: none; }
 button.overlay-close { background: #ffffffef; color: var(--accent-text); position: absolute; top: 10px; right: 10px; z-index: 2; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 8px; }
 .drawer-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 17px 16px 12px 22px; }

@@ -31,7 +31,7 @@ MAX_BODY_BYTES = 1024 * 1024
 MAX_LIMITER_ENTRIES = 50_000
 SWEEP_SECONDS = 5
 SOCKET_RECHECK_SECONDS = 30
-PUBLIC_AUTH = {"auth/child", "auth/google", "auth/google/config"}
+PUBLIC_AUTH = {"auth/child", "auth/email/register", "auth/email/login", "auth/health"}
 MAP_ROUTES = {"maps/stores": "GET", "maps/resolve": "POST"}
 HOP_BY_HOP = {
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
@@ -205,7 +205,7 @@ async def proxy(path: str, request: Request) -> Response:
         raise HTTPException(status_code=400, detail="Invalid request path")
     client_ip = request.client.host if request.client else "unknown"
     sensitive = path in {
-        "auth/google", "auth/child", "auth/age", "sessions/refresh",
+        "auth/email/register", "auth/email/login", "auth/child", "auth/age", "sessions/refresh",
         "household-invitations/accept",
     }
     limit = 10 if sensitive else 120

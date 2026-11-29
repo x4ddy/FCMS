@@ -27,6 +27,8 @@ def connect(path: DatabaseTarget) -> DatabaseConnection:
 
 def initialize_database(path: DatabaseTarget) -> None:
     if uses_supabase_schema(path, "familycart_identity"):
+        with closing(connect(path)) as database:
+            database.execute("SELECT password_hash FROM users LIMIT 0")
         return
     if is_postgres_target(path):
         schema = (Path(__file__).parent / "postgres_schema.sql").read_text(encoding="utf-8")
@@ -87,6 +89,8 @@ def initialize_database(path: DatabaseTarget) -> None:
             )
         if "date_of_birth" not in columns:
             database.execute("ALTER TABLE users ADD COLUMN date_of_birth TEXT")
+        if "password_hash" not in columns:
+            database.execute("ALTER TABLE users ADD COLUMN password_hash TEXT")
 
 
 @contextmanager

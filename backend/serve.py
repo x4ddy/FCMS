@@ -10,7 +10,7 @@ from collections.abc import Callable, Iterable
 
 
 LOOPBACK = "127.0.0.1"
-AUTH = ("backend.services.auth_service.app", 8001, "/api/v1/auth/google/config")
+AUTH = ("backend.services.auth_service.app", 8001, "/api/v1/auth/health")
 SHOPPING = ("backend.services.familycart_service.app", 8002, "/docs")
 REFRESH = ("backend.services.refresh_service.app", 8003, "/docs")
 MAPS = ("backend.services.maps_service.app", 8004, "/health")

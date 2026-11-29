@@ -56,7 +56,7 @@ def load_settings(supabase=False, *, use_saved_pooler=True):
 
     required = (
         "FAMILYCART_JWT_SECRET", "FAMILYCART_USER_DATABASE_URL", "FAMILYCART_DATABASE_URL",
-        "FAMILYCART_REDIS_URL", "FAMILYCART_GOOGLE_CLIENT_ID", "VITE_GOOGLE_CLIENT_ID",
+        "FAMILYCART_REDIS_URL",
     )
     missing = [key for key in required if not settings.get(key)]
     if missing:
@@ -74,8 +74,6 @@ def load_settings(supabase=False, *, use_saved_pooler=True):
             settings[key] = session_pooler_url(settings[key], pooler)
     if len(settings["FAMILYCART_JWT_SECRET"].encode("utf-8")) < 32:
         raise RuntimeError("FAMILYCART_JWT_SECRET in .env must be at least 32 bytes.")
-    if settings["FAMILYCART_GOOGLE_CLIENT_ID"] != settings["VITE_GOOGLE_CLIENT_ID"]:
-        raise RuntimeError("The two Google client IDs in .env must match.")
     return {**os.environ, **settings}
 
 
@@ -305,7 +303,7 @@ def run(no_browser, supabase=False):
             "Refresh": f"http://{HOST}:8003/docs",
             "API Gateway": f"http://{HOST}:8000/health",
         })
-        wait_for_http(processes, {"frontend proxy": f"{APP_URL}/api/v1/auth/google/config"})
+        wait_for_http(processes, {"frontend proxy": f"{APP_URL}/api/v1/auth/health"})
 
         print(f"FamilyCart is ready at {APP_URL}. Press Ctrl+C to stop.")
         if not no_browser:

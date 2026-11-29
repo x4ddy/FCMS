@@ -6,31 +6,28 @@ from re import fullmatch
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Header, Request, Response
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jwt import InvalidTokenError
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, UUID4
+from pydantic import BaseModel, BeforeValidator, ConfigDict, EmailStr, Field, SecretStr, StringConstraints, UUID4
 
 from backend.services.familycart_service import child_codes
 from backend.services.familycart_service.db import database_target, transaction as shopping_transaction
 from backend.services.familycart_service.live_sync import notify_changed
 from backend.services.refresh_service.responses import RefreshResponse, signed_in_response
-from backend.services.refresh_service.cookies import set_refresh_cookie
-from backend.services.refresh_service.service import (
-    DateOfBirthRequired, InvalidRefreshToken, child_session, create_session, session_profile,
-)
+from backend.services.refresh_service.service import InvalidRefreshToken, child_session, session_profile
 from backend.services.user_service.db import database_path, initialize_database, transaction
 from backend.shared.api import API_PREFIX
 from backend.shared.database import database_unavailable_types
 from backend.shared.tokens import Identity, is_child_account, load_jwt_secret, verify_token
 
-from .google_auth import (
-    InvalidGoogleCredential,
-    google_client_id,
-    verify_google_credential,
-)
+from .email_auth import EmailAlreadyInUse, InvalidEmailLogin, PasswordWorkBusy, login_email, register_email
 
 logger = logging.getLogger(__name__)
 DATABASE_UNAVAILABLE = database_unavailable_types()
+EMAIL_AUTH = f"{API_PREFIX}/auth/email"
 
 
 def iso_birth_date(value):
@@ -40,44 +37,34 @@ def iso_birth_date(value):
 
 
 BirthDate = Annotated[date, BeforeValidator(iso_birth_date)]
-
-
-class GoogleLoginRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    credential: str = Field(min_length=100, max_length=8192)
-    date_of_birth: BirthDate | None = None
-
-
-class GoogleConfiguration(BaseModel):
-    client_id: str
-
-
-class SignedInUser(BaseModel):
-    id: str
-    display_name: str
-    email: str
-    is_adult: bool
-    age_setup_required: bool
-
-
-class LoginResponse(BaseModel):
-    access_token: str
-    token_type: str = "bearer"
-    expires_in: int
-    user: SignedInUser
+DisplayName = Annotated[str, StringConstraints(
+    strip_whitespace=True, min_length=1, max_length=100, pattern=r"^[^\x00-\x1f\x7f]+$",
+)]
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.jwt_secret = load_jwt_secret()
     app.state.auth_db_path = database_path()
-    app.state.google_client_id = google_client_id()
     initialize_database(app.state.auth_db_path)
     yield
 
 
 app = FastAPI(title="FamilyCart Auth", lifespan=lifespan)
 bearer = HTTPBearer(auto_error=False)
+
+
+@app.get(f"{API_PREFIX}/auth/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.exception_handler(RequestValidationError)
+async def redact_email_auth_input(request: Request, error: RequestValidationError) -> Response:
+    if request.url.path not in {f"{EMAIL_AUTH}/register", f"{EMAIL_AUTH}/login"}:
+        return await request_validation_exception_handler(request, error)
+    errors = [{"loc": issue["loc"], "msg": issue["msg"], "type": issue["type"]} for issue in error.errors()]
+    return JSONResponse({"detail": errors}, status_code=422, headers={"Cache-Control": "no-store"})
 
 
 class AgeInput(BaseModel):
@@ -109,9 +96,7 @@ SessionCaller = Annotated[Identity, Depends(session_identity)]
 
 class ProfileName(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    display_name: Annotated[str, StringConstraints(
-        strip_whitespace=True, min_length=1, max_length=100, pattern=r"^[^\x00-\x1f\x7f]+$",
-    )]
+    display_name: DisplayName
 
 
 @app.patch(f"{API_PREFIX}/auth/profile")
@@ -194,57 +179,54 @@ def adult_from_birth_date(birth: date) -> bool:
     return age >= 18
 
 
-@app.get(f"{API_PREFIX}/auth/google/config", response_model=GoogleConfiguration)
-def google_configuration(request: Request) -> GoogleConfiguration:
-    # OAuth client IDs are public identifiers. Returning the backend's configured
-    # value guarantees the browser and token verifier use the same audience.
-    return GoogleConfiguration(client_id=request.app.state.google_client_id)
+class EmailLoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    email: EmailStr
+    password: SecretStr = Field(min_length=1, max_length=128)
 
 
-@app.post(f"{API_PREFIX}/auth/google")
-def google_login(body: GoogleLoginRequest, request: Request, response: Response) -> LoginResponse:
-    birth = body.date_of_birth
-    adult = adult_from_birth_date(birth) if birth is not None else False
+class EmailRegistrationRequest(EmailLoginRequest):
+    password: SecretStr = Field(min_length=15, max_length=128)
+    display_name: DisplayName
+    date_of_birth: BirthDate
+
+
+def email_auth_unavailable() -> HTTPException:
+    return HTTPException(status_code=503, detail="Sign-in is temporarily unavailable. Try again shortly.",
+                         headers={"Retry-After": "1", "Cache-Control": "no-store"})
+
+
+@app.post(f"{EMAIL_AUTH}/register", status_code=201, response_model_exclude_none=True)
+def email_registration(body: EmailRegistrationRequest, request: Request, response: Response) -> RefreshResponse:
+    adult = adult_from_birth_date(body.date_of_birth)
     try:
-        google_user = verify_google_credential(body.credential, request.app.state.google_client_id)
-        tokens = create_session(
-            request.app.state.auth_db_path,
-            request.app.state.jwt_secret,
-            Identity(user_id=google_user.subject, is_adult=adult),
-            google_user.display_name,
-            email=google_user.email,
-            google_subject=google_user.subject,
-            date_of_birth=birth.isoformat() if birth else None,
-            require_date_of_birth=True,
+        tokens = register_email(
+            request.app.state.auth_db_path, request.app.state.jwt_secret,
+            body.email.casefold(), body.password.get_secret_value(), body.display_name, body.date_of_birth.isoformat(), adult,
             user_agent=request.headers.get("user-agent"),
             ip_address=request.client.host if request.client else None,
         )
-    except InvalidGoogleCredential as error:
-        raise HTTPException(status_code=401, detail=str(error)) from None
-    except DateOfBirthRequired:
-        raise HTTPException(status_code=422, detail={
-            "code": "DATE_OF_BIRTH_REQUIRED", "message": "Enter your date of birth to finish account setup.",
-        }, headers={"Cache-Control": "no-store"}) from None
-    except Exception as error:
-        # A unique-email conflict means this Gmail is already bound to a different
-        # Google subject. Do not leak database details to the caller.
-        if "unique" in str(error).casefold() or "duplicate" in str(error).casefold():
-            raise HTTPException(status_code=409, detail="This Gmail account is already registered") from None
-        raise
+    except EmailAlreadyInUse:
+        raise HTTPException(status_code=409, detail="An account already uses this email.") from None
+    except (PasswordWorkBusy, *DATABASE_UNAVAILABLE):
+        raise email_auth_unavailable() from None
+    return signed_in_response(response, tokens)
 
-    set_refresh_cookie(response, tokens.refresh_token)
-    response.headers["Cache-Control"] = "no-store"
-    return LoginResponse(
-        access_token=tokens.access_token,
-        expires_in=tokens.expires_in,
-        user=SignedInUser(
-            id=tokens.user_id,
-            display_name=tokens.display_name,
-            email=google_user.email,
-            is_adult=tokens.is_adult,
-            age_setup_required=tokens.age_setup_required,
-        ),
-    )
+
+@app.post(f"{EMAIL_AUTH}/login", response_model_exclude_none=True)
+def email_login(body: EmailLoginRequest, request: Request, response: Response) -> RefreshResponse:
+    try:
+        tokens = login_email(
+            request.app.state.auth_db_path, request.app.state.jwt_secret, body.email.casefold(),
+            body.password.get_secret_value(), user_agent=request.headers.get("user-agent"),
+            ip_address=request.client.host if request.client else None,
+        )
+    except InvalidEmailLogin:
+        raise HTTPException(status_code=401, detail="Incorrect email or password.",
+                            headers={"Cache-Control": "no-store"}) from None
+    except (PasswordWorkBusy, *DATABASE_UNAVAILABLE):
+        raise email_auth_unavailable() from None
+    return signed_in_response(response, tokens)
 
 
 class ChildLoginRequest(BaseModel):

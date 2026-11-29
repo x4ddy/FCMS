@@ -9,7 +9,7 @@ frontend/                         React and Vite application
 backend/
   api_gateway/                    Public HTTP and WebSocket proxy
   services/
-    auth_service/                 Google login, registration, and age setup
+    auth_service/                 Email sign-in, registration, and age setup
     refresh_service/              Refresh rotation and logout
     user_service/                 User and session persistence
     familycart_service/           Households, carts, addresses, checkout, orders, and live sync
@@ -27,6 +27,8 @@ The frontend uses `/api/v1` for HTTP and WebSocket requests. In development, Vit
 
 Both platforms use the same GitHub repository. Use a Supabase project with the [FamilyCart migrations](#supabase-postgresql) applied and have the two service connection URLs ready. If the database is already in use, apply only pending migrations.
 
+Apply the [email sign-in migration](supabase/migrations/20261129141748_email_password_signin.sql) before deploying this version. Existing Google-only accounts can continue using an active session. They need a separate account migration to sign in again with a password.
+
 1. Push the deployment files to the branch you want to host. In Render, create a **Blueprint** from that repository and branch. The root `render.yaml` creates a Docker web service and a private Redis-compatible Key Value instance in Singapore. Both start on the free plan.
 2. In the Render setup, fill in these environment variables. The Blueprint generates the JWT secret and supplies the Redis URL.
 
@@ -34,12 +36,11 @@ Both platforms use the same GitHub repository. Use a Supabase project with the [
    | --- | --- |
    | `FAMILYCART_USER_DATABASE_URL` | Supabase session-pooler URL for `familycart_identity`, with `sslmode=require` |
    | `FAMILYCART_DATABASE_URL` | Supabase session-pooler URL for `familycart_shopping`, with `sslmode=require` |
-   | `FAMILYCART_GOOGLE_CLIENT_ID` | Google OAuth **Web application** client ID |
    | `FAMILYCART_ALLOWED_ORIGINS` | The expected Vercel production origin, such as `https://your-project.vercel.app`. Update it after Vercel assigns the final URL if it differs. |
 
-3. Once the Render deploy is healthy, open its `/health` URL and confirm it returns `{"status":"ok"}`. In Vercel, import the same GitHub repository, set **Root Directory** to `frontend`, and set `VITE_FAMILYCART_API_ORIGIN` for **Production** to the Render service origin, for example `https://familycart-api.onrender.com`. `frontend/vercel.json` selects the Vercel build command, which generates the API rewrite and order-history routes. The Google client ID is supplied by the backend.
-4. Add the final Vercel origin under **Authorized JavaScript origins** for the Google OAuth client. Set `FAMILYCART_ALLOWED_ORIGINS` in Render to the same origin, without a trailing slash. To enable sign-in on an additional stable domain, add that origin in Google and include it in Render's comma-separated list. [Google Identity setup](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid)
-5. Open the Vercel URL and check that `/api/v1/auth/google/config` returns the configured client ID. Sign in, reload to verify session restore, and reopen an order-history link. With the same household open in two browsers, change a shared cart or list and confirm the other browser receives the update. The default update interval is 20 seconds.
+3. Once the Render deploy is healthy, open its `/health` URL and confirm it returns `{"status":"ok"}`. In Vercel, import the same GitHub repository, set **Root Directory** to `frontend`, and set `VITE_FAMILYCART_API_ORIGIN` for **Production** to the Render service origin, for example `https://familycart-api.onrender.com`. `frontend/vercel.json` selects the Vercel build command, which generates the API rewrite and order-history routes.
+4. Set `FAMILYCART_ALLOWED_ORIGINS` in Render to the final Vercel origin, without a trailing slash. Use a comma-separated list for additional domains.
+5. Open the Vercel URL and check that `/api/v1/auth/health` returns `{"status":"ok"}`. Create an account, sign out, sign back in, and reload to verify session restore. With the same household open in two browsers, change a shared cart or list and confirm the other browser receives the update. The default update interval is 20 seconds.
 
 The free Render web service sleeps after 15 idle minutes and can take about a minute to wake. For a demo, open the gateway's `/health` URL and wait for a successful response before testing the frontend. [Render free tier](https://render.com/docs/free)
 
@@ -49,8 +50,7 @@ Install Python 3.13, Node.js 22.12+ (or 20.19+ on the 20.x line), and Docker Des
 
 1. Create a root `.env` from [`.env.example`](.env.example) if you are setting up the project for the first time.
 2. Run `python -c "import secrets; print(secrets.token_hex(32))"` and put the generated value in `FAMILYCART_JWT_SECRET`.
-3. Set `FAMILYCART_GOOGLE_CLIENT_ID` and `VITE_GOOGLE_CLIENT_ID` to the same Google OAuth **Web application** client ID. Add `http://127.0.0.1:5173` to that client’s authorized JavaScript origins. [Google Sign-In setup](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid)
-4. Set the two Supabase service connection URLs in the root `.env` as described under [Supabase PostgreSQL](#supabase-postgresql).
+3. Set the two Supabase service connection URLs in the root `.env` as described under [Supabase PostgreSQL](#supabase-postgresql).
 
 Double-click **Run-FamilyCart.cmd**, or run this from the repository root:
 
@@ -87,7 +87,7 @@ The former PostgreSQL services are available under the `legacy-postgres` Compose
 
 ## Supabase PostgreSQL
 
-The FamilyCart Supabase project in Mumbai hosts both stores. The `familycart_identity` schema holds users and refresh sessions. The `familycart_shopping` schema holds households, carts, lists, addresses, inventory, checkout, and orders. Each backend login can read and write its own schema. Keep both schemas private in the project's Data API settings. Google sign-in still goes through FastAPI, and Redis handles live updates.
+The FamilyCart Supabase project in Mumbai hosts both stores. The `familycart_identity` schema holds users, password hashes, and refresh sessions. The `familycart_shopping` schema holds households, carts, lists, addresses, inventory, checkout, and orders. Each backend login can read and write its own schema. Keep both schemas private in the project's Data API settings. FastAPI handles sign-in, and Redis handles live updates.
 
 1. For a new project, run [the FamilyCart baseline](supabase/migrations/20261125055724_familycart.sql) as the project administrator in one transaction. With an administrator connection open in `psql` from the repository root, run the following:
 
@@ -109,6 +109,9 @@ The FamilyCart Supabase project in Mumbai hosts both stores. The `familycart_ide
    \i supabase/migrations/20261126120000_merge_tables.sql
    \i supabase/migrations/20261126172148_cart_inventory_store.sql
    \i supabase/migrations/20261126220000_child_codes.sql
+   COMMIT;
+   BEGIN;
+   \i supabase/migrations/20261129141748_email_password_signin.sql
    COMMIT;
    \password familycart_identity
    \password familycart_shopping
@@ -217,8 +220,8 @@ routes refuse it at once. With Redis down the database decides; with both down t
 |---|---|
 | Create a child signup code or issue a new sign-in code for an existing child | `POST /api/v1/households/{household_id}/child-codes` |
 | Redeem a child code with a per-attempt UUIDv4 in `Idempotency-Key` | `POST /api/v1/auth/child` |
-| Google client configuration | `GET /api/v1/auth/google/config` |
-| Google login or registration | `POST /api/v1/auth/google` |
+| Auth health check | `GET /api/v1/auth/health` |
+| Email registration and sign-in | `POST /api/v1/auth/email/register`, `POST /api/v1/auth/email/login` |
 | Complete age setup for an existing account | `GET/POST /api/v1/auth/age` |
 | Rotate refresh token | `POST /api/v1/sessions/refresh` |
 | Logout and revoke session | `POST /api/v1/sessions/logout` |
@@ -256,7 +259,7 @@ The Gateway exposes `GET /health` for infrastructure checks.
 
 In **Household → Members**, the admin can choose **Add Child** and share the six-character, case-sensitive alphanumeric code privately. The child selects **Login / Register → Use a child code**, enters the code, and chooses a display name. The code expires after 24 hours. The first browser to redeem it joins the household. A retry from that browser can recover the initial session. After logout, the admin can choose **Get sign-in code** beside the child's name to sign them back into the same account. Children can add age-appropriate products to shared carts they can access. Only the household admin can remove a child from the household. Adult products, checkout, address creation and household creation are restricted.
 
-Google registration accepts `credential` and `date_of_birth` in `YYYY-MM-DD` format. If a date is required, Auth returns `422 DATE_OF_BIRTH_REQUIRED` and the client can resubmit with the date. Checkout placement takes a `quote_id` and an `Idempotency-Key` header. Send the same quote and key to recover a successful submission. To fetch another page of Order History, pass the returned `next_cursor` as `before`.
+Email registration accepts `email`, `password`, `display_name`, and `date_of_birth` in `YYYY-MM-DD` format. Sign-in accepts `email` and `password`. Checkout placement takes a `quote_id` and an `Idempotency-Key` header. Send the same quote and key to recover a successful submission. To fetch another page of Order History, pass the returned `next_cursor` as `before`.
 
 ## Delivery coverage demo
 
@@ -274,7 +277,7 @@ The browser loads a pinned copy of Leaflet 1.9.4 from unpkg. The basemap uses Op
 
 ## Checkout demo
 
-1. Choose **Login / Register** and continue with Google. New users enter a self-reported date of birth before FamilyCart creates the account. Returning Google users with a saved date can sign in directly. Existing accounts missing a date complete setup when they next sign in or restore a session.
+1. Choose **Login / Register** and create an account with your email, a password, and a self-reported date of birth. Returning users sign in with their email and password.
 2. Create or join a household and save a pinned delivery address. Open the cart and choose **Set delivery location** with an eligible adult account. FamilyCart resolves the delivery store and checks each product against its stock across all household contributions. Add products, select the items to order, and choose **Checkout**.
 3. Choose one address served by the cart's store, then select **Review order**. To use a different store, return to the cart and change its delivery location. Check the delivery details and total before selecting **Place order**. The review is valid for ten minutes. Orders use mock payment and zero delivery fees.
 4. Open **Order history** from the account menu to see the orders you placed, newest first. Select any order to reopen its confirmation and delivery details. Order history and confirmations are private to the purchaser.

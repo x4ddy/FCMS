@@ -64,7 +64,6 @@ class CheckoutTests(unittest.TestCase):
             "FAMILYCART_USER_DB_PATH": str(self.users),
             "FAMILYCART_USER_DATABASE_URL": self.users if isinstance(self.users, str) else "",
             "FAMILYCART_JWT_SECRET": self.secret, "FAMILYCART_DEMO_CHECKOUT": "1",
-            "FAMILYCART_GOOGLE_CLIENT_ID": "test-client.apps.googleusercontent.com",
         }))
         initialize_users(self.users)
         self.owner = self.user("user-primary")

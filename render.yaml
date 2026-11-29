@@ -20,8 +20,6 @@ services:
         sync: false
       - key: FAMILYCART_DB_POOL_MAX
         value: "3"
-      - key: FAMILYCART_GOOGLE_CLIENT_ID
-        sync: false
       - key: FAMILYCART_ALLOWED_ORIGINS
         sync: false
       - key: FAMILYCART_COOKIE_SECURE

@@ -118,13 +118,14 @@ function errorMessage(detail, status) {
   return `Request failed (${status}).`
 }
 
-export async function signInWithGoogle(credential, dateOfBirth) {
-  const session = await request(`${api}/auth/google`, {
-    method: 'POST', body: { credential, date_of_birth: dateOfBirth },
-  })
+async function emailSession(action, body) {
+  const session = await request(`${api}/auth/email/${action}`, { method: 'POST', body })
   publishAccessToken(session.access_token)
   return session
 }
+
+export const registerWithEmail = (body) => emailSession('register', body)
+export const signInWithEmail = (body) => emailSession('login', body)
 
 export async function signInWithChildCode(code, displayName) {
   // A lost response can be retried in this tab, including after a reload.
@@ -137,10 +138,6 @@ export async function signInWithChildCode(code, displayName) {
   sessionStorage.removeItem(storageKey)
   publishAccessToken(session.access_token)
   return session
-}
-
-export function googleConfiguration() {
-  return request(`${api}/auth/google/config`)
 }
 
 export async function logoutSession(token) {

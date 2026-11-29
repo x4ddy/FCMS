@@ -16,7 +16,6 @@ from fastapi.testclient import TestClient
 
 from backend.api_gateway.app import app as gateway_app
 from backend.services.auth_service.app import app as auth_app
-from backend.services.auth_service.google_auth import GoogleIdentity
 from backend.services.familycart_service.app import app as shopping_app
 from backend.services.familycart_service.db import transaction
 from backend.services.refresh_service.app import app as refresh_app
@@ -36,7 +35,7 @@ class ChildAccountTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {
             "FAMILYCART_DB_MODE": "local", "FAMILYCART_DATABASE_URL": "", "FAMILYCART_USER_DATABASE_URL": "",
             "FAMILYCART_DB_PATH": str(self.shopping), "FAMILYCART_USER_DB_PATH": str(self.users),
-            "FAMILYCART_JWT_SECRET": secret, "FAMILYCART_GOOGLE_CLIENT_ID": "test",
+            "FAMILYCART_JWT_SECRET": secret,
         }))
         # Session rows are real. Keep logout notices for this temporary database out of the shared Redis retry queue.
         self.enterContext(patch('backend.services.refresh_service.service.announce_revocation'))
@@ -44,7 +43,12 @@ class ChildAccountTests(unittest.TestCase):
         self.cart = self.enterContext(TestClient(shopping_app))
         self.refresh = self.enterContext(TestClient(refresh_app))
         self.outsider = {"Authorization": "Bearer " + issue_token(Identity("outsider", True), secret)}
-        self.admin = {"Authorization": "Bearer " + issue_token(Identity("parent", True), secret)}
+        self.parent_login = {"email": "parent@example.com", "password": "a strong test password"}
+        registered = self.auth.post(f"{API}/auth/email/register", json={
+            **self.parent_login, "display_name": "Parent", "date_of_birth": "1980-01-01",
+        }).raise_for_status().json()
+        self.parent_id = registered["user"]["id"]
+        self.admin = {"Authorization": "Bearer " + registered["access_token"]}
         self.family_body = {"name": "Family", "display_name": "Parent", "address": HOME}
         created = self.cart.post(f"{API}/households", headers=self.admin, json=self.family_body)
         self.household = created.json()["id"]
@@ -70,8 +74,6 @@ class ChildAccountTests(unittest.TestCase):
             return await httpx.ASGITransport(app=service).handle_async_request(request)
 
         self.enterContext(patch.object(httpx.AsyncHTTPTransport, "handle_async_request", forward))
-        self.enterContext(patch("backend.services.auth_service.app.verify_google_credential",
-                                return_value=GoogleIdentity("parent", "parent@gmail.com", "Parent")))
         gateway = self.enterContext(TestClient(gateway_app))
         refresh = f"{API}/sessions/refresh"
 
@@ -80,57 +82,54 @@ class ChildAccountTests(unittest.TestCase):
                 return httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway_app), base_url="https://familycart.test")
 
             async with browser() as admin, browser() as child:
-                login = await admin.post(f"{API}/auth/google", json={"credential": "x" * 100, "date_of_birth": "1980-01-01"})
+                login = await admin.post(f"{API}/auth/email/login", json=self.parent_login)
                 login.raise_for_status()
                 self.assertEqual((await child.post(refresh)).status_code, 401)
                 signed_in = await child.post(f"{API}/auth/child", headers={"Idempotency-Key": str(uuid4())},
                                              json={"code": self.code, "display_name": "Robin"})
                 signed_in.raise_for_status()
                 child_id = signed_in.json()["user"]["id"]
-                self.assertNotEqual(child_id, "parent")
+                self.assertNotEqual(child_id, self.parent_id)
                 admin_user = (await admin.post(refresh)).json()["user"]
-                self.assertEqual(admin_user["id"], "parent")
-                self.assertEqual(admin_user["email"], "parent@gmail.com")
+                self.assertEqual(admin_user["id"], self.parent_id)
+                self.assertEqual(admin_user["email"], self.parent_login["email"])
                 child_user = (await child.post(refresh)).json()["user"]
                 self.assertEqual(child_user["id"], child_id)
                 self.assertNotIn("email", child_user)
                 (await child.post(f"{API}/sessions/logout")).raise_for_status()
-                self.assertEqual((await admin.post(refresh)).json()["user"]["id"], "parent")
+                self.assertEqual((await admin.post(refresh)).json()["user"]["id"], self.parent_id)
                 self.assertEqual((await child.post(refresh)).status_code, 401)
                 self.assertFalse(gateway_app.state.http.cookies)
 
         gateway.portal.call(two_browsers)
 
     def test_profile_rename_persists_and_updates_household_names(self):
-        with patch("backend.services.auth_service.app.verify_google_credential",
-                   return_value=GoogleIdentity("parent", "parent@gmail.com", "Parent")):
-            login_body = {"credential": "x" * 100, "date_of_birth": "1980-01-01"}
-            login = self.auth.post(f"{API}/auth/google", json=login_body)
-            login.raise_for_status()
-            headers = {"Authorization": "Bearer " + login.json()["access_token"]}
-            other = self.cart.post(f"{API}/households", headers=headers, json=self.family_body)
-            other.raise_for_status()
-            profile = f"{API}/auth/profile"
-            change = {"display_name": "  Vinesh  "}
+        login = self.auth.post(f"{API}/auth/email/login", json=self.parent_login)
+        login.raise_for_status()
+        headers = {"Authorization": "Bearer " + login.json()["access_token"]}
+        other = self.cart.post(f"{API}/households", headers=headers, json=self.family_body)
+        other.raise_for_status()
+        profile = f"{API}/auth/profile"
+        change = {"display_name": "  Vinesh  "}
 
-            self.assertEqual(self.auth.patch(profile, json=change).status_code, 401)
-            self.assertEqual(self.auth.patch(profile, headers=headers, json={"display_name": "  "}).status_code, 422)
-            with patch("backend.services.auth_service.app.shopping_transaction", side_effect=sqlite3.OperationalError):
-                self.assertEqual(self.auth.patch(profile, headers=headers, json=change).status_code, 503)
-            self.assertEqual(self.auth.post(f"{API}/auth/google", json=login_body).json()["user"]["display_name"], "Parent")
+        self.assertEqual(self.auth.patch(profile, json=change).status_code, 401)
+        self.assertEqual(self.auth.patch(profile, headers=headers, json={"display_name": "  "}).status_code, 422)
+        with patch("backend.services.auth_service.app.shopping_transaction", side_effect=sqlite3.OperationalError):
+            self.assertEqual(self.auth.patch(profile, headers=headers, json=change).status_code, 503)
+        self.assertEqual(self.auth.post(f"{API}/auth/email/login", json=self.parent_login).json()["user"]["display_name"], "Parent")
 
-            saved = self.auth.patch(profile, headers=headers, json=change)
-            self.assertEqual(saved.json(), {"display_name": "Vinesh"})
-            for household in (self.household, other.json()["id"]):
-                members = self.cart.get(f"{API}/households/{household}/members", headers=headers).json()
-                self.assertEqual(next(member["display_name"] for member in members if member["id"] == "parent"), "Vinesh")
+        saved = self.auth.patch(profile, headers=headers, json=change)
+        self.assertEqual(saved.json(), {"display_name": "Vinesh"})
+        for household in (self.household, other.json()["id"]):
+            members = self.cart.get(f"{API}/households/{household}/members", headers=headers).json()
+            self.assertEqual(next(member["display_name"] for member in members if member["id"] == self.parent_id), "Vinesh")
 
-            self.refresh.cookies.update(login.cookies)
-            restored = self.refresh.post(f"{API}/sessions/refresh").json()["user"]
-            self.assertEqual(restored["display_name"], "Vinesh")
-            self.assertEqual(restored["email"], "parent@gmail.com")
-            again = self.auth.post(f"{API}/auth/google", json=login_body).json()["user"]
-            self.assertEqual(again["display_name"], "Vinesh")
+        self.refresh.cookies.update(login.cookies)
+        restored = self.refresh.post(f"{API}/sessions/refresh").json()["user"]
+        self.assertEqual(restored["display_name"], "Vinesh")
+        self.assertEqual(restored["email"], self.parent_login["email"])
+        again = self.auth.post(f"{API}/auth/email/login", json=self.parent_login).json()["user"]
+        self.assertEqual(again["display_name"], "Vinesh")
 
         child = self.redeem(self.code)
         child.raise_for_status()
@@ -160,8 +159,9 @@ class ChildAccountTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM household_members WHERE household_id = ?",
                                         (self.household,)).fetchone()[0], 2)
         with transaction(self.users) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM users").fetchone()[0], 1)
-            self.assertEqual(db.execute("SELECT count(*) FROM refresh_sessions").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM users WHERE user_id <> ?", (self.parent_id,)).fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM refresh_sessions WHERE user_id <> ?",
+                                        (self.parent_id,)).fetchone()[0], 1)
         self.refresh.cookies.update(first.cookies)
         restored = self.refresh.post(f"{API}/sessions/refresh")
         self.assertTrue(restored.json()["user"]["is_child_account"])

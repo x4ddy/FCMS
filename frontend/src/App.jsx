@@ -5,7 +5,7 @@ import {
   accountApi, childCodeRequestUnconfirmed, connectCarts, currentAccessToken, householdApi, logoutSession,
   onAccessTokenChanged, refreshAccessToken, restoreSession,
 } from './api.js'
-import { DateOfBirthForm, GoogleAuthModal } from './Auth.jsx'
+import { AuthModal, DateOfBirthForm } from './Auth.jsx'
 import { CartView } from './CartDrawer.jsx'
 import { newKey, openCartQueue, SETTINGS, withTimeout } from './cartQueue.js'
 import { applyConfirmed, cartActivity, cartDifferences, cartQuantities, cartRows, combined, withOperations, withTaps } from './cartState.js'
@@ -1130,7 +1130,7 @@ function App() {
             })} />}
       </>}</Overlay>}
 
-    {authOpen && !restoringSession && !session && <GoogleAuthModal busy={busy} onClose={() => setAuthOpen(false)}
+    {authOpen && !restoringSession && !session && <AuthModal busy={busy} onClose={() => setAuthOpen(false)}
       onAuthenticated={(signedIn) => run(async () => {
         await hydrateSession(signedIn)
         setAuthOpen(false)

@@ -8,7 +8,6 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from backend.services.auth_service.app import app as auth_app
-from backend.services.auth_service.google_auth import GoogleIdentity
 from backend.services.refresh_service.app import app as refresh_app
 from backend.services.refresh_service.cookies import REFRESH_COOKIE
 from backend.services.refresh_service.service import session_is_active
@@ -23,20 +22,16 @@ class SessionLifecycleTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {
             "FAMILYCART_USER_DB_PATH": str(self.db_path),
             "FAMILYCART_JWT_SECRET": self.secret,
-            "FAMILYCART_GOOGLE_CLIENT_ID": "test.apps.googleusercontent.com",
         }))
-        self.enterContext(patch(
-            "backend.services.auth_service.app.verify_google_credential",
-            return_value=GoogleIdentity("user-primary", "primary@gmail.com", "Primary Customer", True),
-        ))
         self.auth = self.enterContext(TestClient(auth_app))
         self.refresh = self.enterContext(TestClient(refresh_app))
 
     def login(self) -> tuple[dict, str]:
         response = self.auth.post(
-            "/api/v1/auth/google", json={"credential": "x" * 100, "date_of_birth": "2000-01-01"},
+            "/api/v1/auth/email/register", json={"email": "primary@example.com", "password": "a strong test password",
+                                                 "display_name": "Primary Customer", "date_of_birth": "2000-01-01"},
         )
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 201)
         return response.json(), response.cookies[REFRESH_COOKIE]
 
     def test_refresh_rotates_token_and_reuse_revokes_the_family(self) -> None:
