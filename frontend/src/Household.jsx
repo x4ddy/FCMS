@@ -97,7 +97,9 @@ function MemberRow({ member, household, session, busy, onTransfer, onRevoke, onC
       }}>Make admin</button>}
       <button className="secondary danger" disabled={busy} onClick={async () => {
         if (await confirmAction({
-          title: `Remove ${member.display_name}?`, text: 'They lose access to this household’s carts and lists straight away.',
+          title: `Remove ${member.display_name}?`, text: member.is_child_account
+            ? 'This deletes their child account and signs them out.'
+            : 'They lose access to this household’s carts and lists straight away.',
           action: 'Remove member', danger: true,
         })) onRevoke(member.id)
       }}>Remove</button>

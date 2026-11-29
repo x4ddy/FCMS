@@ -79,7 +79,7 @@ def invalid_code():
     return HTTPException(400, "This child code is invalid, expired, or already used")
 
 
-def claim(path, code: str, key: str, name: str | None, signing_secret: str) -> tuple[str, str, str]:
+def claim(path, code: str, key: str, name: str | None, signing_secret: str) -> tuple[str, str, str, str]:
     """Commit the membership once. Only the winning browser can resume session issuance."""
     token_hash = code_hash(code, signing_secret)
     key_hash = digest(key)
@@ -108,7 +108,7 @@ def claim(path, code: str, key: str, name: str | None, signing_secret: str) -> t
         if member and name is not None and name != member["display_name"]:
             raise HTTPException(409, "This child account already has a name")
         if invite["accepted_at"]:
-            return invite["id"], user_id, member["display_name"]
+            return household, invite["id"], user_id, member["display_name"]
 
         if member is None and not name:
             raise HTTPException(422, {"code": "CHILD_NAME_REQUIRED", "message": "Choose a name to join your household."})
@@ -118,7 +118,7 @@ def claim(path, code: str, key: str, name: str | None, signing_secret: str) -> t
         if updated.rowcount != 1:
             raise invalid_code()
         if member:
-            return invite["id"], user_id, member["display_name"]
+            return household, invite["id"], user_id, member["display_name"]
         db.execute("""INSERT INTO household_members (household_id, user_id, active, display_name, is_adult, age_status)
                       VALUES (?, ?, 1, ?, 0, 'NONE')""", (household, user_id, name))
         db.execute("""INSERT INTO cart_grants (household_id, cart_id, member_id)
@@ -127,4 +127,4 @@ def claim(path, code: str, key: str, name: str | None, signing_secret: str) -> t
         for cart in db.execute("SELECT id FROM carts WHERE household_id = ? AND deleted = 0", (household,)).fetchall():
             record_event(db, household, cart["id"], user_id, None, None, column="revision")
         notify_changed(db, household, db_path=path)
-        return invite["id"], user_id, name
+        return household, invite["id"], user_id, name

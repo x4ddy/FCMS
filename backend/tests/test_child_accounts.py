@@ -4,10 +4,11 @@ import secrets
 import sqlite3
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Barrier
+from threading import Barrier, Event
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -16,10 +17,12 @@ from fastapi.testclient import TestClient
 
 from backend.api_gateway.app import app as gateway_app
 from backend.services.auth_service.app import app as auth_app
+from backend.services.familycart_service import child_codes
 from backend.services.familycart_service.app import app as shopping_app
 from backend.services.familycart_service.db import transaction
 from backend.services.refresh_service.app import app as refresh_app
-from backend.shared.tokens import Identity, issue_token
+from backend.services.refresh_service.service import session_is_active
+from backend.shared.tokens import Identity, issue_token, verify_token
 
 
 API = "/api/v1"
@@ -32,6 +35,7 @@ class ChildAccountTests(unittest.TestCase):
         self.shopping = root / "shopping.sqlite"
         self.users = root / "users.sqlite"
         secret = secrets.token_hex(32)
+        self.secret = secret
         self.enterContext(patch.dict(os.environ, {
             "FAMILYCART_DB_MODE": "local", "FAMILYCART_DATABASE_URL": "", "FAMILYCART_USER_DATABASE_URL": "",
             "FAMILYCART_DB_PATH": str(self.shopping), "FAMILYCART_USER_DB_PATH": str(self.users),
@@ -66,6 +70,77 @@ class ChildAccountTests(unittest.TestCase):
     def redeem(self, code, key=None, name="Robin"):
         return self.auth.post(f"{API}/auth/child", headers={"Idempotency-Key": key or str(uuid4())},
                               json={"code": code, "display_name": name})
+
+    def test_removal_deletes_only_the_selected_child_and_ends_all_their_sessions(self):
+        key = str(uuid4())
+        first = self.redeem(self.code, key=key).raise_for_status()
+        child = first.json()["user"]["id"]
+        self.refresh.cookies.update(first.cookies)
+        rotated = self.refresh.post(f"{API}/sessions/refresh").raise_for_status()
+        second = self.redeem(self.issue(child), name=None).raise_for_status()
+        unused_code = self.issue(child)
+        sibling = self.redeem(self.issue(), name="Sibling").raise_for_status()
+        sessions = {
+            verify_token(response.json()["access_token"], self.secret).session_id
+            for response in (rotated, second)
+        }
+        path = f"{self.root}/members/{child}"
+        self.assertEqual(self.cart.delete(path, headers=self.outsider).status_code, 404)
+        with patch("backend.services.familycart_service.app.announce_revocation") as announce:
+            self.assertEqual(self.cart.delete(path, headers=self.admin).status_code, 204)
+            self.assertEqual(self.cart.delete(path, headers=self.admin).status_code, 204)
+            self.assertEqual({call.args[0] for call in announce.call_args_list}, sessions)
+        with closing(sqlite3.connect(self.users)) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM users WHERE user_id = ?", (child,)).fetchone())
+            self.assertIsNone(db.execute("SELECT 1 FROM refresh_sessions WHERE user_id = ?", (child,)).fetchone())
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM refresh_token_history").fetchone()[0], 0)
+        for response in (rotated, second):
+            self.refresh.cookies.update(response.cookies)
+            self.assertEqual(self.refresh.post(f"{API}/sessions/refresh").status_code, 401)
+        self.assertEqual(self.redeem(self.code, key=key).status_code, 400)
+        self.assertEqual(self.redeem(unused_code, name=None).status_code, 400)
+        for token in (self.admin["Authorization"].split()[1], sibling.json()["access_token"]):
+            identity = verify_token(token, self.secret)
+            self.assertTrue(session_is_active(self.users, identity.session_id, identity.user_id))
+
+    def test_removal_blocks_session_issuance_for_a_claim_already_in_progress(self):
+        first = self.redeem(self.code).raise_for_status().json()
+        child = first["user"]["id"]
+        code = self.issue(child)
+        claimed, resume = Event(), Event()
+        claim = child_codes.claim
+
+        def claim_and_pause(*args):
+            result = claim(*args)
+            claimed.set()
+            self.assertTrue(resume.wait(10))
+            return result
+
+        with patch.object(child_codes, "claim", side_effect=claim_and_pause):
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                pending = worker.submit(self.redeem, code, None, None)
+                try:
+                    self.assertTrue(claimed.wait(10))
+                    with patch("backend.services.familycart_service.app.announce_revocation"):
+                        removed = self.cart.delete(f"{self.root}/members/{child}", headers=self.admin)
+                    self.assertEqual(removed.status_code, 204)
+                finally:
+                    resume.set()
+                self.assertEqual(pending.result(timeout=10).status_code, 400)
+        with closing(sqlite3.connect(self.users)) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM users WHERE user_id = ?", (child,)).fetchone())
+
+    def test_admin_can_retry_removal_when_the_identity_database_is_unavailable(self):
+        first = self.redeem(self.code).raise_for_status().json()
+        child = first["user"]["id"]
+        path = f"{self.root}/members/{child}"
+        with patch("backend.services.familycart_service.app.delete_child_account",
+                   side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(self.cart.delete(path, headers=self.admin).status_code, 503)
+        members = self.cart.get(f"{self.root}/members", headers=self.admin).raise_for_status().json()
+        self.assertIn(child, [member["id"] for member in members])
+        with patch("backend.services.familycart_service.app.announce_revocation"):
+            self.assertEqual(self.cart.delete(path, headers=self.admin).status_code, 204)
 
     def test_gateway_isolates_admin_and_child_browser_sessions(self):
         # Keep the real pooled gateway client and cookie handling. Replace only its network transport.

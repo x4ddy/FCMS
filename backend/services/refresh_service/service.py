@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 from backend.services.user_service.db import connect, transaction, upsert_user
 from backend.shared.cache import announce_revocation
 from backend.shared.database import DatabaseConnection, DatabaseTarget
-from backend.shared.tokens import ACCESS_TOKEN_LIFETIME, Identity, issue_token
+from backend.shared.tokens import ACCESS_TOKEN_LIFETIME, Identity, is_child_account, issue_token
 
 
 REFRESH_TOKEN_LIFETIME = timedelta(days=30)
@@ -233,6 +233,26 @@ def revoke_session(path: DatabaseTarget, session_id: str) -> None:
         )
     # Only after the commit: the database is the official record.
     announce_revocation(session_id)
+
+
+def delete_child_account(path: DatabaseTarget, user_id: str) -> list[str]:
+    if not is_child_account(user_id):
+        raise ValueError("Only child accounts can be deleted by a household admin")
+    with transaction(path) as db:
+        # Serialize with refresh so it cannot append token history while the sessions are being deleted.
+        lock = " FOR UPDATE" if db.dialect == "postgresql" else ""
+        sessions = db.execute(
+            "SELECT session_id FROM refresh_sessions WHERE user_id = ? ORDER BY session_id" + lock,
+            (user_id,),
+        ).fetchall()
+        db.execute(
+            """DELETE FROM refresh_token_history
+               WHERE session_id IN (SELECT session_id FROM refresh_sessions WHERE user_id = ?)""",
+            (user_id,),
+        )
+        db.execute("DELETE FROM refresh_sessions WHERE user_id = ?", (user_id,))
+        db.execute("DELETE FROM users WHERE user_id = ?", (user_id,))
+    return [session["session_id"] for session in sessions]
 
 
 @dataclass(frozen=True)

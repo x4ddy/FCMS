@@ -24,7 +24,7 @@ from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse
 
 from backend.shared.api import API_PREFIX
-from backend.shared.cache import cache_redis_url, live_redis_url
+from backend.shared.cache import announce_revocation, cache_redis_url, live_redis_url
 from backend.shared.database import DatabaseConnection, database_unavailable_types
 from backend.shared.demo_members import MEMBERS_BY_ID
 from backend.shared.maps import (
@@ -32,7 +32,7 @@ from backend.shared.maps import (
     coverage_result, maps_service_url,
 )
 from backend.shared.tokens import Identity, is_child_account, load_jwt_secret, verify_token
-from backend.services.refresh_service.service import session_profile
+from backend.services.refresh_service.service import delete_child_account, session_profile
 from backend.services.user_service.db import database_path as user_database_path, email_account_ids
 
 from . import checkout, checkout_session, child_codes
@@ -1019,16 +1019,31 @@ def promote_member(
 def revoke_member(
     household_id: str, member_id: str, request: Request, caller: Caller
 ) -> Response:
+    child = is_child_account(member_id)
     with household_access(request, household_id, caller, write=True) as (db, is_primary):
         require_primary(is_primary)
         if member_id == caller.user_id:
             raise HTTPException(status_code=409, detail="The admin cannot remove themselves")
-        member = active_member(db, household_id, member_id)
-        if member is None:
+        member = household_member(db, household_id, member_id)
+        if member is None or (not child and not member["active"]):
             raise HTTPException(status_code=404, detail="Member not found")
         if member["owner_id"] == member_id:
             raise HTTPException(status_code=409, detail="The admin cannot be removed")
-        end_membership(db, household_id, member_id, caller.user_id)
+        if member["active"]:
+            end_membership(db, household_id, member_id, caller.user_id)
+        if child:
+            db.execute(
+                """UPDATE household_invitations SET revoked_at = ?
+                   WHERE household_id = ? AND child_user_id = ? AND revoked_at IS NULL""",
+                (datetime.now(timezone.utc).isoformat(), household_id, member_id),
+            )
+            # If identity storage is unavailable, roll back the membership change
+            # so the admin can still retry from the member list.
+            ended_sessions = delete_child_account(request.app.state.user_db_path, member_id)
+    if child:
+        for session_id in ended_sessions:
+            announce_revocation(session_id)
+        request.app.state.live_sync.publish_now()
     return Response(status_code=204)
 
 

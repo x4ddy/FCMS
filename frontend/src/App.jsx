@@ -409,6 +409,15 @@ function App() {
         } else if (code === 4404 && leavingRef.current === householdId) {
           // This person just left or deleted it; they already know.
         } else if (code === 4404) {
+          if (session.user.is_child_account) {
+            // The household update can arrive before the session revocation notice.
+            try { await refreshAccessToken() } catch (error) {
+              if (error.status === 401) {
+                showPopup('Your child account was removed from the household.', 'error')
+                return
+              }
+            }
+          }
           setHouseholds((current) => current.filter((item) => item.id !== householdId))
           checkoutSession.current = null
           setCheckoutCart(null); setDrawer(null); setView('shop')

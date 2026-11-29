@@ -14,7 +14,7 @@ from jwt import InvalidTokenError
 from pydantic import BaseModel, BeforeValidator, ConfigDict, EmailStr, Field, SecretStr, StringConstraints, UUID4
 
 from backend.services.familycart_service import child_codes
-from backend.services.familycart_service.db import database_target, transaction as shopping_transaction
+from backend.services.familycart_service.db import active_member, database_target, lock_household, transaction as shopping_transaction
 from backend.services.familycart_service.live_sync import notify_changed
 from backend.services.refresh_service.responses import RefreshResponse, signed_in_response
 from backend.services.refresh_service.service import InvalidRefreshToken, child_session, session_profile
@@ -237,11 +237,18 @@ class ChildLoginRequest(BaseModel):
 def child_login(body: ChildLoginRequest, request: Request, response: Response,
                 attempt: Annotated[UUID4, Header(alias="Idempotency-Key")]) -> RefreshResponse:
     key = str(attempt)
-    session_id, user_id, name = child_codes.claim(database_target(), body.code.strip(), key, body.display_name,
-                                                 request.app.state.jwt_secret)
+    path = database_target()
+    secret = request.app.state.jwt_secret
     try:
-        tokens = child_session(request.app.state.auth_db_path, request.app.state.jwt_secret, session_id, user_id,
-                               name, key, request.headers.get("user-agent"), request.client.host if request.client else None)
+        household_id, session_id, user_id, name = child_codes.claim(path, body.code.strip(), key, body.display_name, secret)
+        # A removal can happen after the invitation is claimed. Hold the household lock
+        # during session issuance so a removed child cannot recreate their identity.
+        with shopping_transaction(path, write=True) as db:
+            lock_household(db, household_id)
+            if active_member(db, household_id, user_id) is None:
+                raise child_codes.invalid_code()
+            tokens = child_session(request.app.state.auth_db_path, secret, session_id, user_id, name, key,
+                                   request.headers.get("user-agent"), request.client.host if request.client else None)
     except InvalidRefreshToken as error:
         raise HTTPException(400, str(error)) from None
     return signed_in_response(response, tokens)
