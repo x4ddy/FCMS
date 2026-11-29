@@ -46,7 +46,7 @@ class HouseholdAccountTests(unittest.TestCase):
 
         invitation = self.client.post(f"{root}/invitations", headers=primary).json()
         accepted = self.client.post("/api/v1/household-invitations/accept", headers=member, json={
-            "invitation_code": invitation["invitation_code"], "display_name": "Invited User", "address": HOME,
+            "invitation_code": invitation["invitation_code"], "display_name": "Invited User",
         })
         self.assertEqual(accepted.status_code, 200)
         self.assertEqual(accepted.json()["id"], household["id"])
@@ -97,10 +97,10 @@ class HouseholdAccountTests(unittest.TestCase):
         })
         self.assertEqual(created.status_code, 201)
         address_id = created.json()["id"]
-        # The primary sees everyone's; the member only their own two.
-        self.assertEqual(len(self.client.get(f"{root}/addresses", headers=primary).json()), 3)
+        self.assertEqual(len(self.client.get(f"{root}/addresses", headers=primary).json()), 2)
         self.assertEqual(self.client.delete(f"{root}/addresses/{address_id}", headers=primary).status_code, 204)
-        self.assertEqual(len(self.client.get(f"{root}/addresses", headers=member).json()), 1)
+        [remaining] = self.client.get(f"{root}/addresses", headers=member).json()
+        self.assertEqual(remaining["created_by"], "address-primary")
 
     def test_primary_can_create_multiple_households_and_multiple_carts(self) -> None:
         primary = self.headers("multi-primary")

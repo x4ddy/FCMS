@@ -767,15 +767,16 @@ function App() {
     })
   }
 
+  const householdAddresses = addresses.filter((address) => isPrimary ? address.created_by === userId : address.created_by !== userId)
   const addressBook = {
-    api, busy, addresses, displayName: session?.user.display_name,
-    canEdit: (address) => isPrimary || address.created_by === userId,
-    onSave: (address) => run(async () => {
+    api, busy, addresses: isPrimary ? addresses : householdAddresses, displayName: session?.user.display_name,
+    canEdit: () => isPrimary,
+    onSave: isPrimary ? (address) => run(async () => {
       const saved = await api.createAddress(address)
       setAddresses((current) => [...current.filter((other) => other.id !== saved.id), saved])
       showPopup('Address added.')
       return saved
-    }),
+    }) : undefined,
     onUpdatePin: updatePin,
     onDelete: (id) => run(async () => {
       await api.deleteAddress(id)
@@ -885,14 +886,15 @@ function App() {
     }).catch(() => { /* it runs out by itself within a few minutes */ })
   }
 
-  const ownAddress = addresses.find((address) => address.created_by === userId)
+  const deliveryAddress = householdAddresses.find((address) => address.latitude != null && address.longitude != null)
+    ?? householdAddresses[0]
   const childAccount = Boolean(session?.user.is_child_account)
-  const needsOwnAddress = household && !childAccount && !ownAddress
+  const needsHouseholdAddress = isPrimary && !deliveryAddress
   const available = rows.filter((row) => row.product)
   const selected = allSelected ? new Set(available.map((row) => row.sku)) : picked
   const itemCount = [...rows, ...waitingRows].reduce((total, row) => total + row.quantity, 0)
   const cartTotal = [...rows, ...waitingRows].reduce((total, row) => total + (row.product?.price_fils ?? 0) * row.quantity, 0)
-  const checkoutAddresses = addresses.map((address) => ({
+  const checkoutAddresses = addressBook.addresses.map((address) => ({
     ...address, kind: 'household', address_id: address.id,
     owner: address.created_by === userId ? 'You' : names.get(address.created_by),
     pinned: address.latitude != null && address.longitude != null,
@@ -922,18 +924,18 @@ function App() {
           openPage('shop')
         }}><Icon name="cart" size={27} />familycart</button>
         {ready && household && !childAccount && <button className="location" aria-label="Delivery addresses"
-          aria-current={page === 'addresses' || needsOwnAddress ? 'page' : undefined} onClick={() => openPage('addresses')}>
+          aria-current={page === 'addresses' || needsHouseholdAddress ? 'page' : undefined} onClick={() => openPage('addresses')}>
           <Icon name="pin" size={20} /><span><strong>Deliver to</strong>
-            <small>{ownAddress ? `${ownAddress.label} · ${ownAddress.city}` : 'Add an address'}</small></span><Icon name="chevron" size={16} />
+            <small>{deliveryAddress ? `${deliveryAddress.label} · ${deliveryAddress.city}` : 'Household addresses'}</small></span><Icon name="chevron" size={16} />
         </button>}
-        {ready && !needsOwnAddress ? <label className="search"><Icon name="search" size={18} />
+        {ready && !needsHouseholdAddress ? <label className="search"><Icon name="search" size={18} />
           <input ref={searchInput} type="search" placeholder="Search for milk, eggs, bread and more…" aria-label="Search products" value={query}
             onChange={(event) => {
               if (page !== 'shop') openPage('shop')
               setQuery(event.target.value)
             }} /></label> : <span className="spacer" />}
         <div className="header-tools">
-          {ready && !needsOwnAddress && <>
+          {ready && !needsHouseholdAddress && <>
             <button className={`icon-button wishlist${page === 'lists' ? ' on' : ''}`} aria-label="Shopping lists" title="Shopping lists"
               aria-current={page === 'lists' ? 'page' : undefined} onClick={() => openPage('lists')}><Icon name="heart" /></button>
             <button className="icon-button bell" aria-label={`Activity${unread ? `, ${unread} new` : ''}`} onClick={() => openDrawer('activity')}>
@@ -946,7 +948,7 @@ function App() {
               await logoutSession(token)
               clearSession()
             })} /> : !restoringSession && <button onClick={() => setAuthOpen(true)}>Log in</button>}
-          {ready && household && !needsOwnAddress && <button className="cart-button" onClick={() => openDrawer('cart')}
+          {ready && household && !needsHouseholdAddress && <button className="cart-button" onClick={() => openDrawer('cart')}
             aria-label={`Open cart, ${itemCount} ${itemCount === 1 ? 'item' : 'items'}`}>
             <Icon name="cart" size={19} /><span>{itemCount > 0 ? <><strong>{itemCount}</strong><span className="cart-button-total"> {itemCount === 1 ? 'item' : 'items'} · {money(cartTotal)}</span></> : 'Cart'}</span>
           </button>}
@@ -963,7 +965,7 @@ function App() {
     </div>}
 
     <main className="shell">
-      {ready && page !== 'shop' && !needsOwnAddress && <button className="text-button back-to-shop" onClick={() => openPage('shop')}><Icon name="back" size={16} /> Back to shop</button>}
+      {ready && page !== 'shop' && !needsHouseholdAddress && <button className="text-button back-to-shop" onClick={() => openPage('shop')}><Icon name="back" size={16} /> Back to shop</button>}
       {ready && pendingOrder && drawer !== 'checkout' && <div className="banner row" role="status">
         <span><strong>Your last order was not confirmed</strong><p>Check whether it went through before ordering again.</p></span>
         <button onClick={() => { setCheckoutCart(pendingOrder.cart); setDrawer('checkout') }}>Resume checkout</button>
@@ -975,8 +977,8 @@ function App() {
         showOrderHistory ? <OrderHistory key={userId} account={account} onOpen={openOrder} onShop={() => openPage('shop')} /> :
         orderId ? <OrderConfirmation error={orderError} onBack={() => openPage('orders')} onShop={() => openPage('shop')} products={bySku}
           order={confirmation?.order_id === orderId && confirmation.purchaser_id === userId ? confirmation : null} /> :
-        needsOwnAddress || (view === 'addresses' && household && !childAccount) ?
-          <AddressesPage key={household.id} required={Boolean(needsOwnAddress)} household={household} userId={userId} members={members} {...addressBook} /> :
+        needsHouseholdAddress || (view === 'addresses' && household && !childAccount) ?
+          <AddressesPage key={household.id} required={needsHouseholdAddress} household={household} userId={userId} members={members} {...addressBook} /> :
         view === 'lists' ? <ListsPage account={account} api={api} token={token} household={household} user={session.user} products={products}
           carts={carts} defaultCartId={cartId} onBack={() => openPage('shop')} onNotify={showPopup}
           onConfigureCart={(id) => { selectCart(id); openDrawer('cart') }}
@@ -986,7 +988,7 @@ function App() {
             showPopup(reason || 'Your household access was revoked. Contact the household admin.', 'error')
           }} /> :
         view === 'household' ? <HouseholdPage household={household} households={households} session={session} carts={carts} members={members}
-          addresses={addresses} account={account} busy={busy} invitation={invitation} onNotify={showPopup}
+          addresses={addressBook.addresses} account={account} busy={busy} invitation={invitation} onNotify={showPopup}
           roleName={roleName} memberRequests={memberRequests}
           onLeave={() => endMembership(() => api.leave(), `You left ${household.name}.`, true)}
           onDelete={() => endMembership(() => api.deleteHousehold(), `${household.name} was deleted.`)}
@@ -1012,8 +1014,8 @@ function App() {
             showPopup('Household created.')
             return created
           })}
-          onJoin={(code, address) => run(async () => {
-            const joined = await account.acceptInvitation(code, session.user.display_name, address)
+          onJoin={(code) => run(async () => {
+            const joined = await account.acceptInvitation(code, session.user.display_name)
             setHouseholds(await account.households())
             await loadHousehold(joined)
             showPopup('You joined the household.')

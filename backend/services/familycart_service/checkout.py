@@ -140,11 +140,13 @@ def saved_address(db, reference, address, user_id: str, *, lock: bool) -> dict:
     row_lock = " FOR SHARE" if lock and db.dialect == "postgresql" else ""
     # An address leaves with the member who added it.
     active = f" AND {ACTIVE_ADDRESS}"
-    # Same rule as the address list: only the admin can use other members' addresses.
+    # Members can use the household's delivery addresses and their existing saved addresses.
     member = active_member(db, reference.household_id, user_id)
-    if member is None or member["owner_id"] != user_id:
-        active += " AND created_by = ?"
-        parameters.append(user_id)
+    if member is None:
+        raise error(404, "ADDRESS_NOT_FOUND", "Address not found.")
+    if member["owner_id"] != user_id:
+        active += " AND created_by IN (?, ?)"
+        parameters.extend((user_id, member["owner_id"]))
     row = db.execute(
         f"SELECT {ADDRESS_FIELDS}, updated_at FROM household_addresses WHERE id = ? AND household_id = ?"
         + active + row_lock,

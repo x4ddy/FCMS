@@ -127,8 +127,7 @@ class SavedAddressTests(unittest.TestCase):
             self.assertEqual(cart.post(f"{shared_path}/resolve-store").status_code, 401)
             self.assertFalse(self.requests)
             self.assertEqual(cart.patch(shared_path, headers=self.member, json=AL_AIN).status_code, 403)
-            # Only its owner and the primary can see a household address.
-            self.assertEqual(cart.post(f"{shared_path}/resolve-store", headers=self.member).status_code, 404)
+            self.assertEqual(cart.post(f"{shared_path}/resolve-store", headers=self.member).json()["store_id"], "uae-dubai")
             self.assertEqual(cart.post(f"{shared_path}/resolve-store", headers=self.owner).json()["store_id"], "uae-dubai")
             mine = cart.post(SHARED, headers=self.member, json=ADDRESS).json()
             self.assertEqual(cart.patch(f"{SHARED}/{mine['id']}", headers=self.member, json=AL_AIN).status_code, 200)

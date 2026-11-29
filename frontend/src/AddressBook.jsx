@@ -247,7 +247,7 @@ function SavedAddressMap({ address, api, canEdit, busy, onUpdatePin, onClose }) 
 export function AddressBook({ addresses, api, displayName, busy, onSave, onDelete, onUpdatePin,
   canEdit = () => true, buttonLabel = 'Save address', ownerName, startOpen = false, split = false }) {
   const [selectedId, setSelectedId] = useState(null)
-  const [adding, setAdding] = useState(startOpen || split)
+  const [adding, setAdding] = useState(Boolean(onSave && (startOpen || split)))
   const addButton = useRef(null)
   const formHeading = useRef(null)
   const focusTarget = useRef(null)
@@ -304,8 +304,8 @@ export function AddressBook({ addresses, api, displayName, busy, onSave, onDelet
           onUpdatePin={onUpdatePin} onClose={() => setSelectedId(null)} />}
       </li>
     })}</ul>
-  const add = <button type="button" className="secondary add-address" ref={addButton} onClick={openForm}><Icon name="plus" size={18} /> Add a new address</button>
-  const editor = adding && <section className="panel address-editor">
+  const add = onSave && <button type="button" className="secondary add-address" ref={addButton} onClick={openForm}><Icon name="plus" size={18} /> Add a new address</button>
+  const editor = onSave && adding && <section className="panel address-editor">
     {!startOpen && <div className="section-head">
       <h2 ref={formHeading} tabIndex={-1}>Add a new address</h2>
       <button type="button" className="text-button" disabled={busy} onClick={closeForm}>Cancel</button>
@@ -321,6 +321,6 @@ export function AddressBook({ addresses, api, displayName, busy, onSave, onDelet
         {add}
       </section>
       {editor}
-    </> : <>{saved}{editor || add}</>}
+    </> : <>{saved || (!onSave && <p className="panel muted">No household delivery addresses saved yet.</p>)}{editor || add}</>}
   </div>
 }

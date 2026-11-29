@@ -5,38 +5,34 @@ import { Avatar, confirmAction, Dropdown, Icon, IconTile } from './ui.jsx'
 function HouseholdSetup({ busy, api, displayName, onCreate, onJoin }) {
   const [name, setName] = useState('')
   const [code, setCode] = useState('')
-  // Nobody joins or creates a household without giving one delivery address.
-  const [step, setStep] = useState(null)
-  if (step) return <section className="panel">
-    <button className="text-button" disabled={busy} onClick={() => setStep(null)}>← Back</button>
-    <h2>Your delivery address</h2>
-    <p className="muted">{step === 'create'
-      ? `One address is needed to create ${name}. You can add more later.`
-      : 'One address is needed to join. You and the household admin can see it.'}</p>
+  const [addingAddress, setAddingAddress] = useState(false)
+  if (addingAddress) return <section className="panel">
+    <button className="text-button" disabled={busy} onClick={() => setAddingAddress(false)}>← Back</button>
+    <h2>Household delivery address</h2>
+    <p className="muted">Add a delivery address for {name}. Household members can use it for orders.</p>
     <AddressForm api={api} busy={busy} displayName={displayName}
-      buttonLabel={step === 'create' ? 'Save and create household' : 'Save and join household'}
-      onSave={(address) => step === 'create' ? onCreate(name.trim(), address) : onJoin(code.trim(), address)} />
+      buttonLabel="Save and create household" onSave={(address) => onCreate(name.trim(), address)} />
   </section>
   return <div className="two-columns">
     <form className="panel" onSubmit={(event) => {
       event.preventDefault()
-      if (name.trim()) setStep('create')
+      if (name.trim()) setAddingAddress(true)
     }}>
       <h2>Create a household</h2>
       <p className="muted">Share carts and lists with your family. You become the admin.</p>
       <label>Household name<input required maxLength="100" placeholder="The Sharma Family"
         value={name} onChange={(event) => setName(event.target.value)} /></label>
-      <button disabled={busy || !name.trim()}>Next: your address</button>
+      <button disabled={busy || !name.trim()}>Next: delivery address</button>
     </form>
     <form className="panel" onSubmit={(event) => {
       event.preventDefault()
-      if (code.trim()) setStep('join')
+      if (code.trim()) onJoin(code.trim())
     }}>
       <h2>Join a household</h2>
-      <p className="muted">Paste the private invitation code shared by a household.</p>
+      <p className="muted">Paste your invitation code to join and use the household’s delivery address.</p>
       <label>Invitation code<input required minLength="20" maxLength="200" placeholder="Paste invitation code"
         value={code} onChange={(event) => setCode(event.target.value)} /></label>
-      <button disabled={busy || !code.trim()}>Next: your address</button>
+      <button disabled={busy || !code.trim()}>Join household</button>
     </form>
   </div>
 }
@@ -48,13 +44,12 @@ export function AddressesPage({ required = false, household, userId, members, ad
     <div className="page-title">
       <IconTile name="pin" size={30} />
       <div>
-        <h1>{required ? 'Add your delivery address' : isPrimary ? 'Family addresses' : 'My addresses'}</h1>
-        <p className="muted">{required ? `Everyone in ${household.name} needs at least one address.`
-          : isPrimary ? 'As the admin, you can see every member’s addresses.'
-            : 'You and the household admin can see these.'}</p>
+        <h1>{required ? 'Add a household delivery address' : 'Household addresses'}</h1>
+        <p className="muted">{isPrimary ? 'Household members can use addresses you add for delivery.'
+          : 'Your household admin manages these delivery addresses.'}</p>
       </div>
     </div>
-    <AddressBook {...addressBook} addresses={required ? [] : addresses} startOpen={required} split={!required}
+    <AddressBook {...addressBook} addresses={required ? [] : addresses} startOpen={required} split={isPrimary && !required}
       ownerName={isPrimary ? (address) => name(address.created_by) : undefined}
       buttonLabel={required ? 'Save and continue' : 'Add address'} />
   </section>
@@ -104,7 +99,7 @@ function MemberRow({ member, household, session, busy, onDecideAge, onTransfer, 
       <button className="secondary" disabled={busy} onClick={async () => {
         if (await confirmAction({
           title: `Make ${member.display_name} the admin?`,
-          text: 'They will manage members, carts and checkout, and see every address. You stop being the admin.', action: 'Transfer ownership',
+          text: 'They will manage members, carts, checkout and household delivery addresses. You stop being the admin.', action: 'Transfer ownership',
         })) onTransfer(member.id)
       }}>Make admin</button>}
       <button className="secondary danger" disabled={busy} onClick={async () => {
@@ -186,7 +181,7 @@ export function HouseholdPage({
         <span className="muted">{carts.length} {carts.length === 1 ? 'cart' : 'carts'} you can use</span></button>
       <button className="link-card" onClick={onOpenLists}><Icon name="list" size={26} /><strong>Shopping lists</strong>
         <span className="muted">Plan together, then pick what goes in a cart</span></button>
-      {!session.user.is_child_account && <button className="link-card" onClick={onOpenAddresses}><Icon name="pin" size={26} /><strong>{household.role === 'primary' ? 'Family addresses' : 'My addresses'}</strong>
+      {!session.user.is_child_account && <button className="link-card" onClick={onOpenAddresses}><Icon name="pin" size={26} /><strong>Household addresses</strong>
         <span className="muted">{addresses.length} saved</span></button>}
     </div>
     {roleName !== 'Child user' && <section className="panel leave-panel">

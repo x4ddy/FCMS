@@ -41,6 +41,8 @@ class FamilyCase(unittest.TestCase):
         self.root = self.household(self.p, "Pat")
         self.join(self.root, self.p, self.m, "Morgan")
         self.join(self.root, self.p, self.c, "Casey")
+        self.call("POST", f"{self.root}/addresses", self.m, 201, **self.address("Morgan"))
+        self.call("POST", f"{self.root}/addresses", self.c, 201, **self.address("Casey"))
         self.adult_sku = next(sku for sku, product in app.state.products.items() if product.min_age)
         self.changed.clear()
 
@@ -58,8 +60,7 @@ class FamilyCase(unittest.TestCase):
 
     def join(self, root, primary, headers, name, status=200):
         code = self.call("POST", f"{root}/invitations", primary, 201)["invitation_code"]
-        return self.call("POST", "/household-invitations/accept", headers, status, invitation_code=code, display_name=name,
-                         address=self.address(name))
+        return self.call("POST", "/household-invitations/accept", headers, status, invitation_code=code, display_name=name)
 
     def members(self):
         return {row["id"]: row for row in self.call("GET", f"{self.root}/members?include_roles=true", self.p)}
@@ -185,20 +186,23 @@ class FamilyAddressTests(FamilyCase):
     def labels(self, headers):
         return sorted(row["label"] for row in self.call("GET", f"{self.root}/addresses", headers))
 
-    def test_nobody_creates_or_joins_without_an_address(self):
-        code = self.call("POST", f"{self.root}/invitations", self.p, 201)["invitation_code"]
+    def test_invited_members_use_the_household_address(self):
         x = self.h("x")
         self.call("POST", "/households", x, 422, name="X", display_name="X")
-        self.call("POST", "/household-invitations/accept", x, 422, invitation_code=code, display_name="X")
-        self.call("POST", "/household-invitations/accept", x, 422, invitation_code=code, display_name="X", address={"label": "Home"})
-        self.assertEqual(self.call("GET", "/households", x), [])
-        self.call("POST", "/household-invitations/accept", x, invitation_code=code, display_name="X", address=self.address("X home"))
-        self.assertEqual(self.labels(x), ["X home"])
+        self.join(self.root, self.p, x, "X")
+        [address] = self.call("GET", f"{self.root}/addresses", x)
+        self.assertEqual((address["label"], address["created_by"]), ("Pat", "p"))
+        self.assertEqual(self.live("x")["addresses"], [address])
+        path = f"{self.root}/addresses/{address['id']}"
+        self.call("PATCH", path, x, 403, latitude=24.0, longitude=54.0)
+        self.call("DELETE", path, x, 403)
+        self.call("PATCH", path, self.p, latitude=24.0, longitude=54.0)
+        self.assertEqual(self.live("x")["addresses"][0]["latitude"], 24.0)
 
-    def test_members_see_their_own_and_the_primary_sees_all(self):
+    def test_members_see_their_own_and_the_admins_addresses(self):
         self.call("POST", f"{self.root}/addresses", self.m, 201, **self.address("Office"))
-        self.assertEqual(self.labels(self.m), ["Morgan", "Office"])
-        self.assertEqual(self.labels(self.c), ["Casey"])
+        self.assertEqual(self.labels(self.m), ["Morgan", "Office", "Pat"])
+        self.assertEqual(self.labels(self.c), ["Casey", "Pat"])
         self.assertEqual(self.labels(self.p), ["Casey", "Morgan", "Office", "Pat"])
         theirs = self.call("GET", f"{self.root}/addresses", self.p)
         morgan = next(row["id"] for row in theirs if row["label"] == "Morgan")
@@ -206,30 +210,32 @@ class FamilyAddressTests(FamilyCase):
         self.call("DELETE", f"{self.root}/addresses/{morgan}", self.c, 403)
 
     def test_the_view_moves_with_ownership(self):
-        self.decide("m", True)
-        self.call("PUT", f"{self.root}/members/m/primary", self.p)
-        self.assertEqual(self.labels(self.m), ["Casey", "Morgan", "Pat"])
-        self.assertEqual(self.labels(self.p), ["Pat"])
-        live = lambda user: sorted(row["label"] for row in self.live(user)["addresses"])
-        self.assertEqual((live("m"), live("p")), (["Casey", "Morgan", "Pat"], ["Pat"]))
+        successor = self.h("successor")
+        self.join(self.root, self.p, successor, "Successor")
+        self.decide("successor", True)
+        [before] = self.call("GET", f"{self.root}/addresses", successor)
+        self.call("PUT", f"{self.root}/members/successor/primary", self.p)
+        self.assertEqual(self.labels(successor), ["Casey", "Morgan", "Pat"])
+        [after] = self.call("GET", f"{self.root}/addresses", self.p)
+        self.assertEqual(after, {**before, "created_by": "successor"})
+        self.assertEqual(self.live("p")["addresses"], [after])
 
     def test_live_updates_show_each_viewer_only_what_they_may_see(self):
         self.changed.clear()
         added = self.call("POST", f"{self.root}/addresses", self.m, 201, **self.address("Flat"))
         self.call("PATCH", f"{self.root}/addresses/{added['id']}", self.m, latitude=24.0, longitude=54.0)
         live = lambda user: sorted(row["label"] for row in self.live(user)["addresses"])
-        self.assertEqual((live("p"), live("m"), live("c")), (["Casey", "Flat", "Morgan", "Pat"], ["Flat", "Morgan"], ["Casey"]))
+        self.assertEqual((live("p"), live("m"), live("c")), (["Casey", "Flat", "Morgan", "Pat"], ["Flat", "Morgan", "Pat"], ["Casey", "Pat"]))
         self.call("DELETE", f"{self.root}/addresses/{added['id']}", self.p, 204)
-        self.assertEqual(live("m"), ["Morgan"])
+        self.assertEqual(live("m"), ["Morgan", "Pat"])
         self.assertEqual(len(self.changed), 3)
 
-    def test_the_last_address_cannot_be_removed(self):
-        for headers in (self.m, self.p):
-            mine = next(row for row in self.call("GET", f"{self.root}/addresses", self.p) if row["created_by"] == "m")
-            self.call("DELETE", f"{self.root}/addresses/{mine['id']}", headers, 409)
-        self.call("POST", f"{self.root}/addresses", self.m, 201, **self.address("New"))
+    def test_only_the_last_household_address_cannot_be_removed(self):
+        addresses = {row["created_by"]: row for row in self.call("GET", f"{self.root}/addresses", self.p)}
+        household_address, mine = addresses["p"], addresses["m"]
+        self.call("DELETE", f"{self.root}/addresses/{household_address['id']}", self.p, 409)
         self.call("DELETE", f"{self.root}/addresses/{mine['id']}", self.m, 204)
-        self.assertEqual(self.labels(self.m), ["New"])
+        self.assertEqual(self.labels(self.m), ["Pat"])
 
     def test_a_removed_members_addresses_go_with_them(self):
         self.call("DELETE", f"{self.root}/members/m", self.p, 204)

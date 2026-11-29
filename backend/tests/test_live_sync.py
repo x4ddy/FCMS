@@ -201,13 +201,12 @@ class LiveSyncTests(unittest.TestCase):
 
         # After: the new primary sees and controls every shared address...
         labels = [entry["label"] for entry in self.client.get(f"{self.root}/addresses", headers=self.member).json()]
-        # Everyone also gave one address when joining.
-        self.assertEqual(sorted(labels), ["Home", "Home", "Home", "Morgan home", "Pat home"])
+        self.assertEqual(sorted(labels), ["Home", "Morgan home", "Pat home"])
         self.assertEqual(self.client.patch(path(primary_home), headers=self.member, json=pin).status_code, 200)
-        # ...and the previous primary keeps only what any member has: their own addresses.
+        # The previous admin can use the transferred address but can no longer edit it.
         self.assertEqual(self.client.patch(path(member_home), headers=self.primary, json=pin).status_code, 403)
         self.assertEqual(self.client.delete(path(member_home), headers=self.primary).status_code, 403)
-        self.assertEqual(self.client.patch(path(primary_home), headers=self.primary, json=pin).status_code, 200)
+        self.assertEqual(self.client.patch(path(primary_home), headers=self.primary, json=pin).status_code, 403)
         self.assertEqual(self.client.delete(path(primary_home), headers=self.member).status_code, 204)
 
     def test_a_batch_names_everyone_who_changed_the_cart(self) -> None:

@@ -204,8 +204,8 @@ export function accountApi(token) {
     createHousehold: (name, displayName, address) => request(`${api}/households`, {
       token, method: 'POST', body: { name, display_name: displayName, address },
     }),
-    acceptInvitation: (invitationCode, displayName, address) => request(`${api}/household-invitations/accept`, {
-      token, method: 'POST', body: { invitation_code: invitationCode, display_name: displayName, address },
+    acceptInvitation: (invitationCode, displayName) => request(`${api}/household-invitations/accept`, {
+      token, method: 'POST', body: { invitation_code: invitationCode, display_name: displayName },
     }),
     ...listApi(token, `${api}/my-lists`),
     products: () => request(`${api}/products`, { token }),

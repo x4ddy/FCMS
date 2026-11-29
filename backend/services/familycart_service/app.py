@@ -43,7 +43,7 @@ from .live_sync import (
 )
 from .catalogue import Product, load_catalogue
 from .db import (
-    ACTIVE_ADDRESS, ADDRESS_FIELDS, active_member, contribution_quantity, database_target, delete_cart,
+    ACTIVE_ADDRESS, ADDRESS_FIELDS, ADMIN_ADDRESS, active_member, contribution_quantity, database_target, delete_cart,
     initialize_database, load_carts,
     household_member, load_contributions, lock_household, record_event, set_contribution, transaction,
 )
@@ -199,14 +199,12 @@ class AddressInput(BaseModel):
 class CreateHousehold(BaseModel):
     name: Name
     display_name: Name
-    # Everyone in a household, primary or member, gives at least one delivery address.
     address: AddressInput
 
 
 class AcceptInvitation(BaseModel):
     invitation_code: str = Field(min_length=20, max_length=200)
     display_name: Name
-    address: AddressInput
 
 
 class AddressResponse(AddressInput):
@@ -686,7 +684,6 @@ def accept_invitation(
             # Saying "18 or over" is only a claim until this household's primary approves it.
             (household_id, caller.user_id, body.display_name, "PENDING" if caller.is_adult else "NONE"),
         )
-        insert_household_address(db, household_id, body.address, caller.user_id)
         db.execute(
             """INSERT INTO cart_grants (household_id, cart_id, member_id)
                SELECT household_id, id, ? FROM carts
@@ -1078,6 +1075,11 @@ def promote_member(
             raise HTTPException(status_code=409, detail="Approve or reject this member's age first")
 
         db.execute("UPDATE households SET admin_id = ? WHERE id = ?", (member_id, household_id))
+        # Keep the household's delivery locations under the new admin's control.
+        db.execute(
+            "UPDATE household_addresses SET created_by = ? WHERE household_id = ? AND created_by = ?",
+            (member_id, household_id, caller.user_id),
+        )
         # The previous household owner becomes a regular member and keeps normal
         # access to eligible carts. Primary cart controls follow household ownership.
         db.execute(
@@ -1348,11 +1350,12 @@ def insert_household_address(db: DatabaseConnection, household_id: str, body: Ad
 def list_addresses(
     household_id: str, request: Request, caller: Caller
 ) -> list[AddressResponse]:
-    with household_access(request, household_id, caller) as (db, is_primary):
+    with household_access(request, household_id, caller, snapshot=True) as (db, is_primary):
         rows = db.execute(
             f"""SELECT {ADDRESS_FIELDS}, created_by FROM household_addresses
-                WHERE household_id = ? AND (? OR created_by = ?) AND {ACTIVE_ADDRESS} ORDER BY created_at, id""",
-            (household_id, is_primary, caller.user_id),
+                WHERE household_id = ? AND (? OR created_by = ? OR (? AND {ADMIN_ADDRESS}))
+                  AND {ACTIVE_ADDRESS} ORDER BY created_at, id""",
+            (household_id, is_primary, caller.user_id, not is_child_account(caller.user_id)),
         )
         return [AddressResponse(**dict(row)) for row in rows]
 
@@ -1398,11 +1401,12 @@ def pin_household_address(
 def resolve_household_address(
     household_id: str, address_id: str, request: Request, caller: Caller,
 ) -> CoverageResult:
-    with household_access(request, household_id, caller, conceal_revoked=True) as (db, is_primary):
+    with household_access(request, household_id, caller, conceal_revoked=True, snapshot=True) as (db, is_primary):
         address = db.execute(
             f"""SELECT latitude, longitude FROM household_addresses
-                WHERE household_id = ? AND id = ? AND (? OR created_by = ?) AND {ACTIVE_ADDRESS}""",
-            (household_id, address_id, is_primary, caller.user_id),
+                WHERE household_id = ? AND id = ?
+                  AND (? OR created_by = ? OR (? AND {ADMIN_ADDRESS})) AND {ACTIVE_ADDRESS}""",
+            (household_id, address_id, is_primary, caller.user_id, not is_child_account(caller.user_id)),
         ).fetchone()
         if address is None:
             raise HTTPException(status_code=404, detail="Address not found")
@@ -1415,19 +1419,18 @@ def delete_address(
 ) -> Response:
     with household_access(request, household_id, caller, write=True) as (db, is_primary):
         address = db.execute(
-            "SELECT created_by FROM household_addresses WHERE household_id = ? AND id = ?",
+            f"SELECT created_by, {ADMIN_ADDRESS} AS is_shared FROM household_addresses WHERE household_id = ? AND id = ?",
             (household_id, address_id),
         ).fetchone()
         if address is None:
             raise HTTPException(status_code=404, detail="Address not found")
         if not is_primary and address["created_by"] != caller.user_id:
             raise HTTPException(status_code=403, detail="You can only remove an address you added")
-        others = db.execute(
-            "SELECT COUNT(*) AS n FROM household_addresses WHERE household_id = ? AND created_by = ? AND id <> ?",
+        if address["is_shared"] and db.execute(
+            "SELECT 1 FROM household_addresses WHERE household_id = ? AND created_by = ? AND id <> ? LIMIT 1",
             (household_id, address["created_by"], address_id),
-        ).fetchone()["n"]
-        if others == 0 and active_member(db, household_id, address["created_by"]) is not None:
-            raise HTTPException(status_code=409, detail="Every member needs at least one address. Add another one first.")
+        ).fetchone() is None:
+            raise HTTPException(status_code=409, detail="The household needs at least one delivery address. Add another one first.")
         db.execute("DELETE FROM household_addresses WHERE id = ?", (address_id,))
         notify_changed(db, household_id)
     return Response(status_code=204)
@@ -1740,6 +1743,7 @@ def view_for(
     roles and age flags from non-primaries, and only the primary sees cart grants.
     """
     is_primary = viewer_role(snapshot, caller.user_id)
+    can_view_admin_address = not is_child_account(caller.user_id)
     caller, age_status = viewer_age(snapshot, caller)
     members = sorted((member for member in snapshot["members"] if member["active"]), key=lambda member: member["id"])
     carts = []
@@ -1770,6 +1774,7 @@ def view_for(
         "addresses": [
             address for address in snapshot.get("addresses", [])
             if is_primary or address["created_by"] == caller.user_id
+            or (can_view_admin_address and address["created_by"] == snapshot["owner_id"])
         ],
         "is_adult": caller.is_adult,
         "age_status": age_status,

@@ -280,6 +280,9 @@ class ChildAccountTests(unittest.TestCase):
                          [(user["id"], 1)])
         self.assertEqual(self.cart.put(f"{base}/items/{restricted}/contributions/me", headers=child,
                                        json={"quantity": 1}).status_code, 404)
+        [address] = self.cart.get(f"{self.root}/addresses", headers=self.admin).json()
+        self.assertEqual(self.cart.get(f"{self.root}/addresses", headers=child).json(), [])
+        self.assertEqual(self.cart.post(f"{self.root}/addresses/{address['id']}/resolve-store", headers=child).status_code, 404)
         quote = {"cart": {"kind": "household", "household_id": self.household, "cart_id": cart["id"]},
                  "default_address": {"kind": "household", "address_id": "any"}}
         for path, body in [(f"{API}/households", self.family_body), (f"{self.root}/addresses", HOME),

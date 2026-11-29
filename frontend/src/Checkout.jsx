@@ -176,7 +176,7 @@ export function Checkout({
           </li>)}</ul>
         </section>
         <section className="panel form-stack">
-          <div className="section-head"><h3>Deliver to</h3><button className="text-button" onClick={() => setEditing(true)}>Manage addresses</button></div>
+          <div className="section-head"><h3>Deliver to</h3><button className="text-button" onClick={() => setEditing(true)}>Delivery addresses</button></div>
           <div className="address-choices" role="radiogroup" aria-label="Delivery address">
             {addresses.map((address) => {
               const key = distinctAddress(address)

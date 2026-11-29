@@ -263,7 +263,7 @@ Email registration accepts `email`, `password`, and `display_name`. Sign-in acce
 
 ## Delivery coverage demo
 
-Open **Addresses** for personal addresses or **Shared delivery addresses** under **Household account**. Click the map, drag the marker, or enter coordinates to set the pin. Select **Continue to full address** to enter the street and recipient details. Use **Check coverage** on a saved address to see its nearest eligible store and straight-line distance.
+Open **Household addresses** under **Household account**. The admin can add delivery addresses for everyone in the household to use. Click the map, drag the marker, or enter coordinates to set the pin. Select **Continue to full address** to enter the street and recipient details. Use **Check coverage** on a saved address to see its nearest eligible store and straight-line distance.
 
 | Demo pin | Latitude | Longitude |
 |---|---:|---:|
@@ -278,7 +278,7 @@ The browser loads a pinned copy of Leaflet 1.9.4 from unpkg. The basemap uses Op
 ## Checkout demo
 
 1. Choose **Login / Register** and create an adult account with your name, email, and password. Returning users sign in with their email and password. Children join using a code from their household admin.
-2. Create or join a household and save a pinned delivery address. Open the cart and choose **Set delivery location** with an eligible adult account. FamilyCart resolves the delivery store and checks each product against its stock across all household contributions. Add products, select the items to order, and choose **Checkout**.
+2. Create a household with a pinned delivery address, or join with an invitation code and use the address the admin saved. Open the cart and choose **Set delivery location** with an eligible adult account. FamilyCart resolves the delivery store and checks each product against its stock across all household contributions. Add products, select the items to order, and choose **Checkout**.
 3. Choose one address served by the cart's store, then select **Review order**. To use a different store, return to the cart and change its delivery location. Check the delivery details and total before selecting **Place order**. The review is valid for ten minutes. Orders use mock payment and zero delivery fees.
 4. Open **Order history** from the account menu to see the orders you placed, newest first. Select any order to reopen its confirmation and delivery details. Order history and confirmations are private to the purchaser.
 

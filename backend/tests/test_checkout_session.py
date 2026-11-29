@@ -228,19 +228,19 @@ class CheckoutSessionTests(base.CheckoutTests):
         self.call("DELETE", f"{HOUSEHOLD}/members/user-adult", self.owner, 204)
         self.assertEqual(self.contents(), ({("milk", "user-primary"): 1, ("eggs", "user-primary"): 1}, {}))
 
-    def test_primary_users_check_out_with_their_own_address_and_children_cannot(self):
+    def test_primary_users_check_out_with_the_household_address_and_children_cannot(self):
         self.grant_member()
         self.call("PUT", f"{CART}/grants/user-child", self.owner, 200)
         admins = self.address(kind="household")
-        mine = self.address(kind="household", headers=self.member)
+        [shared] = self.call("GET", f"{HOUSEHOLD}/addresses", self.member)
+        self.assertEqual(shared["id"], admins["address_id"])
         self.tap("milk", 1, self.minor)  # children can add
         self.assertFalse(self.call("GET", CART, self.minor)["can_checkout"])
         self.call("POST", CHECKOUT, {**self.minor, "Idempotency-Key": "minor-claim"}, 403)
-        self.assertEqual(self.review(mine, cart=SHARED, headers=self.minor).status_code, 403)
+        self.assertEqual(self.review(admins, cart=SHARED, headers=self.minor).status_code, 403)
         self.assertTrue(self.call("GET", CART, self.member)["can_checkout"])
         self.call("POST", CHECKOUT, self.member)
-        self.assert_problem(self.review(admins, cart=SHARED, headers=self.member), 404, "ADDRESS_NOT_FOUND")
-        placed = self.order(mine, who=self.member)
+        placed = self.order(admins, who=self.member)
         self.assertEqual(placed.status_code, 201, placed.text)
         self.assertEqual(placed.json()["purchaser_id"], "user-adult")
 

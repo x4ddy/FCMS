@@ -85,10 +85,10 @@ function CartLocation({ cart, checkoutBy, addresses, preferredAddress, busy, onS
       </label>
       <div className="row">
         <button type="submit" disabled={busy}>{cart.inventory_store_id ? 'Use this location' : 'Set delivery location'}</button>
-        <button type="button" className="text-button" disabled={busy} onClick={onManageAddresses}>Manage addresses</button>
+        <button type="button" className="text-button" disabled={busy} onClick={onManageAddresses}>Delivery addresses</button>
       </div>
-    </form> : <p className="muted">Add a saved address with a map pin.{' '}
-      <button type="button" className="text-button" onClick={onManageAddresses}>Manage addresses</button>
+    </form> : <p className="muted">A map pin is required to set delivery.{' '}
+      <button type="button" className="text-button" onClick={onManageAddresses}>Delivery addresses</button>
     </p>)}
   </section>
 }

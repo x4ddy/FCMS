@@ -11,11 +11,12 @@ SQL_DIR = Path(__file__).parent
 ADDRESS_TABLES = ("household_addresses",)
 ADDRESS_FIELDS = "id, label, recipient_name, address_line1, address_line2, city, postal_code, phone, latitude, longitude"
 
-# A household address belongs to the member who added it, and only counts while they are a member.
-# The member sees their own; the current primary sees everybody's.
+# A saved address only counts while its owner is a member.
 ACTIVE_ADDRESS = """EXISTS (SELECT 1 FROM household_members AS owner
     WHERE owner.household_id = household_addresses.household_id
       AND owner.user_id = household_addresses.created_by AND owner.active = 1)"""
+ADMIN_ADDRESS = """created_by = (SELECT admin_id FROM households
+    WHERE households.id = household_addresses.household_id)"""
 
 
 def database_target() -> DatabaseTarget:
