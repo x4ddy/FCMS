@@ -75,7 +75,8 @@ export function createCartQueue({
   let operations = []             // oldest first
   const own = new Set()           // made in this tab
   const inFlight = new Set()
-  const settled = new Set()       // so a late message from another tab cannot bring one back
+  // Retired keys block late tab messages. True means a live update arrived before the add reply.
+  const settled = new Map()
   const schedule = new Map()      // requestId -> { retries, windowStart, nextAt, parked, notBefore }
   const waiters = new Set()
   let leader = false
@@ -119,7 +120,7 @@ export function createCartQueue({
     const operation = operations.find((item) => item.requestId === id)
     if (!operation) return null
     operations = operations.filter((item) => item !== operation)
-    settled.add(id)
+    settled.set(id, false)
     schedule.delete(id)
     own.delete(id)
     return operation
@@ -287,11 +288,7 @@ export function createCartQueue({
       broadcast({ type: 'resolved', id, operation, result })
       if (stopped) return
       answered()
-      if (take(id)) {
-        // Both in one go: the confirmed contents and the change that is no longer waiting.
-        onResolved(operation, result)
-        changed()
-      }
+      resolve(operation, result)
     } else if (stopped) return
     else if (!operations.includes(operation)) {
       if (probe && breaker === 'half-open') breaker = 'open'
@@ -370,11 +367,22 @@ export function createCartQueue({
     changed()
   }
 
+  function resolve(operation, result) {
+    const id = operation.requestId
+    const appliedBeforeReply = settled.get(id)
+    const pending = take(id)
+    settled.set(id, false)
+    if (pending || (appliedBeforeReply && result.not_added > 0)) onResolved(operation, result)
+    if (pending) changed()
+  }
+
   /** The server's data already contains these. Call together with showing that data. */
   function markApplied(keys) {
     let any = false
     for (const key of keys) {
-      if (!take(key)) continue
+      const operation = take(key)
+      if (!operation) continue
+      if (operation.kind === 'adjust' && operation.delta > 0) settled.set(key, true)
       forget(key)
       any = true
     }
@@ -391,14 +399,13 @@ export function createCartQueue({
       else insert(operation)
       changed()
     } else if (message.type === 'resolved') {
-      if (take(message.id)) { onResolved(message.operation, message.result); changed() }
-      settled.add(message.id)
+      resolve(message.operation, message.result)
     } else if (message.type === 'failed') {
       if (take(message.id)) { onFailed(message.operation, message.error); changed() }
-      settled.add(message.id)
+      settled.set(message.id, false)
     } else if (message.type === 'gone') {
       if (take(message.id)) changed()
-      settled.add(message.id)
+      settled.set(message.id, false)
     } else if (message.type === 'cart') assignCart({ ...message.operation }, message.cart)
     else if (message.type === 'wake') { wake(); return }
     pump()

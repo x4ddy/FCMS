@@ -76,13 +76,17 @@ def stock_quantity(db, store_id: str, sku: str, *, lock: bool = False) -> int:
     return row["quantity"] if row else 0
 
 
-def require_stock(db, store_id: str | None, sku: str, requested: int) -> None:
+def require_stock(db, store_id: str | None, sku: str, requested: int, *, minimum: int | None = None) -> int:
+    """Return the approved total. A minimum allows a smaller total when enough stock remains."""
     if store_id is None:
         raise store_required()
     available = stock_quantity(db, store_id, sku)
     if requested > available:
+        if minimum is not None and available >= minimum:
+            return available
         raise error(409, "OUT_OF_STOCK", f"{available} available from {STORE_NAMES.get(store_id, store_id)}.",
                     store_id=store_id, sku=sku, requested=requested, available=available)
+    return requested
 
 
 def initial_stock(store_id: str, sku: str) -> int:

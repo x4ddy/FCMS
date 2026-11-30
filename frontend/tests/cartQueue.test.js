@@ -220,6 +220,28 @@ test('a reply that is older than what is shown changes nothing', () => {
   assert.deepEqual([waiting.contributions.length, waiting.waiting.length, waiting.revision], [1, 1, 10])
 })
 
+test('a partial add reports its shortfall even when live sync confirms it first', async () => {
+  const resolved = []
+  let reply
+  const page = await browser({
+    send: () => new Promise((resolve) => { reply = resolve }),
+    onResolved: (operation, result) => resolved.push([operation.delta, result.not_added]),
+  }).ready()
+  page.cart = { id: 'cart', revision: 1, contributions: [{ sku: 'milk', contributor_id: 'me', quantity: 10 }] }
+  page.tap(10)
+  await page.clock.advance(500)
+  const [operation] = page.queue.operations()
+  const lines = [{ sku: 'milk', contributor_id: 'me', quantity: 16 }]
+  page.cart = { id: 'cart', revision: 2, contributions: lines }
+  page.queue.markApplied([operation.requestId])
+  const result = { cart_id: 'cart', sku: 'milk', quantity: 16, revision: 2, lines, not_added: 4 }
+  reply(result)
+  await settle()
+  page.queue.receive({ type: 'resolved', id: operation.requestId, operation, result })
+  assert.equal(page.shown(), 16)
+  assert.deepEqual(resolved, [[10, 4]])
+})
+
 test('full jitter: between zero and the capped exponential delay', () => {
   assert.deepEqual([0, 1, 2, 3, 4, 9].map((retry) => retryDelay(retry, () => 1)), [1000, 2000, 4000, 8000, 10000, 10000])
   assert.equal(retryDelay(3, () => 0), 0)

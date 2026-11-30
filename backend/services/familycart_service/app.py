@@ -96,6 +96,7 @@ class SharedItemUpdate(BaseModel):
     quantity: int
     revision: int
     waiting: bool = False
+    not_added: int = 0
     # Where the change landed (a checked-out cart may have been replaced) and the product's lines there.
     cart_id: str = ""
     lines: list[Contribution] = []
@@ -1484,16 +1485,18 @@ def shared_quantity(db: DatabaseConnection, cart_id: str, sku: str) -> int:
 def change_waiting(
     db: DatabaseConnection, household_id: str, cart: CartResponse, sku: str, delta: int, caller: Identity,
     is_primary: bool, session, *, in_cart: int,
-) -> int:
-    """Change what is waiting for the next cart, and return how many units of the product now wait."""
+) -> tuple[int, int]:
+    """Return the waiting quantity and the number of units that could not be added."""
     cart_id = cart.id
     rows = [row for row in checkout_session.waiting_rows(db, cart_id) if row["sku"] == sku]
     total = sum(row["quantity"] for row in rows)
     if delta > 0:
-        checkout.require_stock(db, cart.inventory_store_id, sku, in_cart + total + delta)
+        current = in_cart + total
+        approved = checkout.require_stock(db, cart.inventory_store_id, sku, current + delta, minimum=current + 1)
+        added = approved - current
         own = next((row["quantity"] for row in rows if row["contributor_id"] == caller.user_id), 0)
-        checkout_session.set_waiting(db, household_id, cart_id, sku, caller.user_id, own + delta)
-        return total + delta
+        checkout_session.set_waiting(db, household_id, cart_id, sku, caller.user_id, own + added)
+        return total + added, delta - added
     removable = sorted(
         (row for row in rows if is_primary or row["contributor_id"] == caller.user_id),
         key=lambda row: (row["contributor_id"] != caller.user_id, row["contributor_id"]),
@@ -1506,16 +1509,18 @@ def change_waiting(
         checkout_session.set_waiting(db, household_id, cart_id, sku, row["contributor_id"], row["quantity"] - taken)
         remaining -= taken
         total -= taken
-    return total
+    return total, 0
 
 
 def item_update(
     request: Request, db: DatabaseConnection, caller: Identity, cart_id: str, sku: str, quantity: int, revision: int,
-    *, waiting: bool = False,
+    *, waiting: bool = False, not_added: int = 0,
 ) -> SharedItemUpdate:
     rows = checkout_session.waiting_rows(db, cart_id) if waiting else load_contributions(db, cart_id)
     lines = visible_contributions(request, caller, [row for row in rows if row["sku"] == sku])
-    return SharedItemUpdate(sku=sku, quantity=quantity, revision=revision, waiting=waiting, cart_id=cart_id, lines=lines)
+    return SharedItemUpdate(
+        sku=sku, quantity=quantity, revision=revision, waiting=waiting, cart_id=cart_id, lines=lines, not_added=not_added,
+    )
 
 
 @app.patch(f"{HOUSEHOLD}/carts/{{cart_id}}/items/{{sku}}")
@@ -1537,17 +1542,22 @@ def adjust_shared_quantity(
         if session is not None:
             if body.delta > 0:
                 require_product_for_cart(request, sku, caller, cart)
-            waiting = change_waiting(
+            waiting, not_added = change_waiting(
                 db, household_id, cart, sku, body.delta, caller, is_primary, session, in_cart=total,
             )
             revision = checkout_session.record_waiting_change(db, household_id, cart_id, caller.user_id)
-            return operation.save(item_update(request, db, caller, cart_id, sku, total + waiting, revision, waiting=True))
+            return operation.save(item_update(
+                request, db, caller, cart_id, sku, total + waiting, revision, waiting=True, not_added=not_added,
+            ))
+        not_added = 0
         if body.delta > 0:
             require_product_for_cart(request, sku, caller, cart)
-            checkout.require_stock(db, cart.inventory_store_id, sku, total + body.delta)
+            approved = checkout.require_stock(db, cart.inventory_store_id, sku, total + body.delta, minimum=total + 1)
+            added = approved - total
             own = contribution_quantity(db, cart_id, sku, caller.user_id)
-            set_contribution(db, household_id, cart_id, sku, caller.user_id, own + body.delta)
-            total += body.delta
+            set_contribution(db, household_id, cart_id, sku, caller.user_id, own + added)
+            total = approved
+            not_added = body.delta - added
         elif total == 0:
             return operation.save(item_update(request, db, caller, cart_id, sku, 0, household_revision(db, household_id)))
         else:
@@ -1580,7 +1590,7 @@ def adjust_shared_quantity(
                 removed += 1
                 total -= 1
         revision = record_cart_change(db, household_id, cart_id, caller.user_id)
-        return operation.save(item_update(request, db, caller, cart_id, sku, total, revision))
+        return operation.save(item_update(request, db, caller, cart_id, sku, total, revision, not_added=not_added))
 
 
 @app.delete(f"{HOUSEHOLD}/carts/{{cart_id}}/items/{{sku}}")

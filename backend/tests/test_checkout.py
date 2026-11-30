@@ -408,22 +408,28 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual((self.stock(), self.stock("eggs")), tuple(quantity - 1 for quantity in starting_stock))
 
     def test_store_inventory_covers_all_household_contributions(self):
-        self.set_stock("honey", 17)
+        self.set_stock("honey", 16)
         self.grant_member()
         self.item("honey", quantity=10)
-        result = self.cart.patch(f"{REGULAR_CART}/items/honey", headers=self.member, json={"delta": 8})
+        path = f"{REGULAR_CART}/items/honey"
+        headers = {**self.member, "Idempotency-Key": "partial-add"}
+        added = self.cart.patch(path, headers=headers, json={"delta": 10}).raise_for_status().json()
+        self.assertEqual((added["quantity"], added["not_added"]), (16, 4))
+        self.assertEqual({line["contributor_id"]: line["quantity"] for line in added["lines"]},
+                         {"user-primary": 10, "user-adult": 6})
+        self.assertEqual(self.cart.patch(path, headers=headers, json={"delta": 10}).json(), added)
+        result = self.cart.patch(path, headers=self.member, json={"delta": 4})
         self.assert_problem(result, 409, "OUT_OF_STOCK")
         self.assertEqual(result.json()["detail"] | {"message": None}, {
             "code": "OUT_OF_STOCK", "message": None, "sku": "honey", "store_id": "uae-dubai",
-            "requested": 18, "available": 17,
+            "requested": 20, "available": 16,
         })
-        self.item("honey", quantity=7, headers=self.member)
-        self.set_stock("honey", 16)
+        self.set_stock("honey", 15)
         result = self.review(self.address())
         self.assert_problem(result, 409, "OUT_OF_STOCK")
         shortages = result.json()["detail"]["shortages"]
-        self.assertEqual([(row["group_number"], row["requested"], row["available"]) for row in shortages], [(1, 17, 16)])
-        self.assertEqual(self.stock("honey"), 16)
+        self.assertEqual([(row["group_number"], row["requested"], row["available"]) for row in shortages], [(1, 16, 15)])
+        self.assertEqual(self.stock("honey"), 15)
         self.assertEqual(len(self.cart.get(REGULAR_CART, headers=self.owner).json()["contributions"]), 2)
 
     def test_delivery_location_and_inventory_follow_cart_and_address_access(self):

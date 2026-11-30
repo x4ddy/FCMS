@@ -256,7 +256,8 @@ class CheckoutSessionTests(base.CheckoutTests):
         self.set_stock("milk", 17)
         self.tap("milk", 15, self.owner)
         self.call("POST", CHECKOUT, self.owner)
-        self.tap("milk", 2, self.member)
+        added = self.tap("milk", 4, self.member)
+        self.assertEqual((added["quantity"], added["not_added"], added["waiting"]), (17, 2, True))
         item = f"{CART}/items/milk"
         self.assert_problem(self.cart.patch(item, headers=self.member, json={"delta": 1}), 409, "OUT_OF_STOCK")
         self.assert_problem(self.cart.put(f"{item}/contributions/me", headers=self.member, json={"quantity": 3}),

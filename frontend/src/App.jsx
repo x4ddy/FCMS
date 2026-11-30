@@ -638,6 +638,13 @@ function App() {
     resolved(operation, update) {
       if (operation.householdId !== householdId) return
       if (update.cart_id !== operation.cartId) setSuccessors((current) => ({ ...current, [operation.cartId]: update.cart_id }))
+      if (update.not_added > 0) {
+        const added = operation.delta - update.not_added
+        const productName = productNames.current.get(operation.sku)
+        const items = productName ? `${added} × ${productName}` : `${added} ${added === 1 ? 'unit' : 'units'}`
+        showPopup(`Added ${items}. ${update.not_added} couldn’t be added because of limited stock.`, 'error')
+        if (update.cart_id === cartIdRef.current) refreshInventory()
+      }
       if (update.cart_id !== cartIdRef.current) return
       editRevision.current = Math.max(editRevision.current, update.revision)
       setCart((shown) => applyConfirmed(shown, update))
@@ -649,7 +656,8 @@ function App() {
       const detail = error.detail
       const shortage = error.code === 'OUT_OF_STOCK' && detail?.store_id === storeId && local
       const current = shortage ? shownQuantity(operation.sku) + (locked ? inCart[operation.sku] ?? 0 : 0) : 0
-      const message = error.code === 'OUT_OF_STOCK' ? `Out of stock. ${error.message}` : error.message
+      const message = error.code === 'OUT_OF_STOCK' && operation.delta > 0
+        ? `Couldn’t add ${operation.delta} ${operation.delta === 1 ? 'unit' : 'units'}. ${error.message}` : error.message
       showPopup(shortage && current > 0 ? `${message} Your cart already has ${current}.` : message, 'error')
       if (shortage) setInventory((previous) => {
         if (previous?.api !== api || previous.cartId !== cartId || previous.result.store_id !== storeId || !previous.result.stock) return previous
